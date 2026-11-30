@@ -1,0 +1,1061 @@
+// Chop Chop: frutta lanciata dal banco del mercato, un coltello, niente pietà.
+// Il taglio è vero: ogni metà è il modello intero tagliato da un piano di clipping,
+// l'interno si vede dalle facce posteriori in colore polpa, più un disco di polpa disegnato.
+import * as THREE from "three";
+import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
+import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
+import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPass.js";
+import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
+import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
+import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
+import { FRUITS, pickFruit, buildBomb, glowTex, splatTex, type Fruit } from "./fruits";
+import { buildBackdrop, CAM_Z } from "./scene";
+import { initAudio, sfx, setFuse, setIntensity, toggleMute, isMuted } from "./audio";
+import { board, player, setNick, submit, type Board } from "./scores";
+
+const $ = (id: string) => document.getElementById(id)!;
+const params = new URLSearchParams(location.search);
+const BOT = params.has("bot");
+const TAU = Math.PI * 2;
+const rand = (a: number, b: number) => a + Math.random() * (b - a);
+
+// ---------- renderer ----------
+const canvas = $("game") as HTMLCanvasElement;
+const renderer = new THREE.WebGLRenderer({ canvas, antialias: false, powerPreference: "high-performance" });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.localClippingEnabled = true;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.35;
+
+const camera = new THREE.PerspectiveCamera(38, 1, 0.1, 100);
+camera.position.set(0, 0, CAM_Z);
+
+const backdrop = buildBackdrop(scene);
+
+const rt = new THREE.WebGLRenderTarget(1, 1, { samples: 4, type: THREE.HalfFloatType });
+const composer = new EffectComposer(renderer, rt);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.42, 0.6, 1.0);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+const finish = new ShaderPass({
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uHit: { value: 0 } },
+  vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
+  fragmentShader: `
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uHit; varying vec2 vUv;
+    float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
+    void main(){
+      vec2 uv = vUv;
+      // aberrazione leggera solo durante l'esplosione
+      vec2 off = (uv - 0.5) * 0.012 * uHit;
+      vec3 c = vec3(texture2D(tDiffuse, uv + off).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - off).b);
+      float d = length((uv - 0.5) * vec2(1.1, 1.0));
+      c *= mix(1.0, smoothstep(0.98, 0.2, d), 0.68);
+      c += (h(uv * 900.0 + uTime) - 0.5) * 0.025;
+      gl_FragColor = vec4(c, 1.0);
+    }`,
+});
+composer.addPass(finish);
+
+// overlay per la scia del coltello
+const trail = $("trail") as HTMLCanvasElement;
+const tg = trail.getContext("2d")!;
+
+let W = 1,
+  H = 1; // pixel CSS
+let halfW = 1,
+  halfH = 1; // mondo a z = 0
+function resize() {
+  W = innerWidth;
+  H = innerHeight;
+  const aspect = W / H;
+  camera.aspect = aspect;
+  // in verticale allargo il campo: almeno 3.3 unità di mezza larghezza
+  const baseHalfH = Math.tan(THREE.MathUtils.degToRad(19)) * CAM_Z;
+  halfH = Math.max(baseHalfH, 3.3 / aspect);
+  camera.fov = THREE.MathUtils.radToDeg(2 * Math.atan(halfH / CAM_Z));
+  halfW = halfH * aspect;
+  camera.updateProjectionMatrix();
+  renderer.setSize(W, H, false);
+  composer.setSize(W, H);
+  bloom.resolution.set(W / 2, H / 2);
+  const dpr = Math.min(devicePixelRatio, 2);
+  trail.width = W * dpr;
+  trail.height = H * dpr;
+  tg.setTransform(dpr, 0, 0, dpr, 0, 0);
+  backdrop.layout(halfW, halfH);
+}
+addEventListener("resize", resize);
+resize();
+
+const toScreen = (p: THREE.Vector3) => {
+  const k = CAM_Z / (CAM_Z - p.z);
+  return { x: ((p.x * k) / halfW * 0.5 + 0.5) * W, y: (0.5 - (p.y * k) / halfH * 0.5) * H };
+};
+const toWorld = (x: number, y: number) => new THREE.Vector2((x / W * 2 - 1) * halfW, (1 - y / H * 2) * halfH);
+
+// ---------- oggetti in volo ----------
+type Thrown = {
+  fruit: Fruit | null; // null = bomba
+  obj: THREE.Group;
+  vel: THREE.Vector3;
+  spin: THREE.Vector3;
+  r: number;
+  float?: { x: number; y: number; ph: number }; // frutti fermi nel titolo
+  done?: boolean;
+};
+type Half = {
+  obj: THREE.Group;
+  vel: THREE.Vector3;
+  spin: THREE.Vector3;
+  local: THREE.Plane;
+  world: THREE.Plane;
+  mats: THREE.Material[];
+};
+const thrown: Thrown[] = [];
+const halves: Half[] = [];
+const G = 15;
+
+function launch(isBomb: boolean, speedMul: number) {
+  const fruit = isBomb ? null : pickFruit();
+  const obj = fruit ? fruit.build() : buildBomb();
+  const r = fruit ? fruit.r : 0.56;
+  const x0 = rand(-halfW * 0.8, halfW * 0.8);
+  const y0 = -halfH - r - 0.4;
+  const apex = rand(halfH * -0.05, halfH * 0.72);
+  const g = G * speedMul * speedMul;
+  const vy = Math.sqrt(2 * g * (apex - y0));
+  const ta = vy / g;
+  const xa = THREE.MathUtils.clamp(x0 + rand(-halfW * 0.7, halfW * 0.7), -halfW * 0.72, halfW * 0.72);
+  const vx = (xa - x0) / ta;
+  obj.position.set(x0, y0, rand(-0.4, 0.4));
+  obj.rotation.set(rand(0, TAU), rand(0, TAU), rand(0, TAU));
+  const spin = new THREE.Vector3(rand(-3, 3), rand(-3, 3), rand(-4, 4)).multiplyScalar(isBomb ? 0.4 : 1);
+  scene.add(obj);
+  thrown.push({ fruit, obj, vel: new THREE.Vector3(vx, vy, 0), spin, r });
+  if (state === "play") sfx.launch(x0 / halfW);
+}
+
+function removeThrown(t: Thrown) {
+  t.done = true;
+  scene.remove(t.obj);
+  t.obj.traverse((o) => {
+    const m = o as THREE.Mesh;
+    if (m.isMesh || (o as THREE.Sprite).isSprite) disposeMat(m.material);
+  });
+}
+function disposeMat(m: THREE.Material | THREE.Material[]) {
+  for (const x of Array.isArray(m) ? m : [m]) x.dispose();
+}
+
+// ---------- taglio ----------
+const _q = new THREE.Quaternion();
+const Z = new THREE.Vector3(0, 0, 1);
+function cutFruit(t: Thrown, dir: THREE.Vector2) {
+  const f = t.fruit!;
+  removeThrown(t);
+  const n = new THREE.Vector3(-dir.y, dir.x, rand(-0.25, 0.25)).normalize();
+  t.obj.updateMatrixWorld(true);
+  _q.copy(t.obj.quaternion).invert();
+  const nLocal = n.clone().applyQuaternion(_q);
+  for (const side of [1, -1]) {
+    const obj = t.obj.clone(true);
+    const local = new THREE.Plane(nLocal.clone().multiplyScalar(side), 0);
+    const world = new THREE.Plane();
+    const planes = [world];
+    const mats: THREE.Material[] = [];
+    const bodies: THREE.Mesh[] = [];
+    obj.traverse((o) => {
+      const m = o as THREE.Mesh;
+      if (!m.isMesh) return;
+      m.material = (m.material as THREE.Material).clone();
+      m.material.clippingPlanes = planes;
+      mats.push(m.material);
+      if (m.userData.body) bodies.push(m);
+    });
+    for (const b of bodies) {
+      const inside = new THREE.MeshBasicMaterial({
+        color: new THREE.Color(f.inside).multiplyScalar(0.9),
+        side: THREE.BackSide,
+        clippingPlanes: planes,
+      });
+      mats.push(inside);
+      b.add(new THREE.Mesh(b.geometry, inside));
+    }
+    if (f.decal) {
+      const face = nLocal.clone().multiplyScalar(-side);
+      const dm = new THREE.MeshPhysicalMaterial({
+        map: f.decal,
+        color: 0xe6e6e6,
+        transparent: true,
+        roughness: 0.5,
+        clearcoat: 0.6,
+        clearcoatRoughness: 0.3,
+        polygonOffset: true,
+        polygonOffsetFactor: -2,
+      });
+      mats.push(dm);
+      const disc = new THREE.Mesh(new THREE.CircleGeometry(f.minR * f.decalR, 48), dm);
+      disc.quaternion.setFromUnitVectors(Z, face);
+      disc.rotateZ(rand(0, TAU));
+      disc.position.copy(face).multiplyScalar(0.003);
+      obj.add(disc);
+    }
+    scene.add(obj);
+    const push = n.clone().multiplyScalar(side * rand(1.6, 2.6));
+    const vel = t.vel.clone().multiplyScalar(0.55).add(push).add(new THREE.Vector3(0, 1.2, 0));
+    const spin = t.spin.clone().multiplyScalar(0.5).add(new THREE.Vector3(rand(-2, 2), rand(-2, 2), side * rand(2, 5)));
+    halves.push({ obj, vel, spin, local, world, mats });
+  }
+  juice(t.obj.position, f, dir);
+}
+
+// ---------- particelle: gocce di succo ----------
+const MAX_DROPS = 700;
+const dropGeo = new THREE.SphereGeometry(1, 10, 8);
+const dropMat = new THREE.MeshPhysicalMaterial({ roughness: 0.15, clearcoat: 1, transmission: 0, metalness: 0 });
+const drops = new THREE.InstancedMesh(dropGeo, dropMat, MAX_DROPS);
+drops.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+drops.frustumCulled = false;
+drops.count = 0;
+scene.add(drops);
+type Drop = { p: THREE.Vector3; v: THREE.Vector3; life: number; max: number; s: number; c: THREE.Color };
+const dropList: Drop[] = [];
+const _m = new THREE.Matrix4();
+const _s = new THREE.Vector3();
+const _up = new THREE.Vector3(0, 1, 0);
+
+function juice(at: THREE.Vector3, f: Fruit, dir: THREE.Vector2) {
+  const c = new THREE.Color(f.juice);
+  const n = 46;
+  for (let i = 0; i < n && dropList.length < MAX_DROPS; i++) {
+    const along = rand(-1, 1) * rand(2, 8);
+    const v = new THREE.Vector3(dir.x * along + rand(-3, 3), dir.y * along + rand(-1, 5), rand(-1.5, 3));
+    const cc = c.clone().offsetHSL(rand(-0.02, 0.02), 0, rand(-0.08, 0.06));
+    dropList.push({
+      p: at.clone().add(new THREE.Vector3(rand(-0.2, 0.2), rand(-0.2, 0.2), 0.2)),
+      v,
+      life: 0,
+      max: rand(0.5, 1.1),
+      s: rand(0.02, 0.07) * (f.r / 0.6),
+      c: cc,
+    });
+  }
+  // lampo del taglio
+  const sl = slashes.find((s) => !s.visible) ?? slashes[0];
+  sl.visible = true;
+  sl.position.copy(at).setZ(at.z + 0.8);
+  sl.rotation.z = Math.atan2(dir.y, dir.x);
+  sl.scale.set(f.r * 4, 0.12, 1);
+  sl.userData.t = 0;
+  // nebbia di succo
+  const mist = mists.find((s) => !s.visible) ?? mists[0];
+  mist.visible = true;
+  mist.position.copy(at).setZ(at.z + 0.5);
+  (mist.material as THREE.SpriteMaterial).color.set(f.juice).multiplyScalar(0.7);
+  mist.userData.t = 0;
+  mist.userData.r = f.r;
+  stain(at, f);
+}
+
+const slashMat = new THREE.MeshBasicMaterial({
+  map: glowTex(),
+  color: 0xfff4dc,
+  transparent: true,
+  blending: THREE.AdditiveBlending,
+  depthWrite: false,
+});
+const slashes = Array.from({ length: 6 }, () => {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), slashMat.clone());
+  m.visible = false;
+  m.renderOrder = 10;
+  scene.add(m);
+  return m;
+});
+const mists = Array.from({ length: 6 }, () => {
+  const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: glowTex(), transparent: true, depthWrite: false, opacity: 0.6 }));
+  s.visible = false;
+  scene.add(s);
+  return s;
+});
+
+// macchie sul muro
+const stains: { m: THREE.Mesh; t: number }[] = [];
+function stain(at: THREE.Vector3, f: Fruit) {
+  const z = backdrop.wallZ + 0.02 + stains.length * 0.0005;
+  const k = (CAM_Z - z) / (CAM_Z - at.z);
+  let s = stains.length >= 26 ? stains.shift()! : null;
+  if (!s) {
+    const m = new THREE.Mesh(
+      new THREE.PlaneGeometry(1, 1),
+      new THREE.MeshPhysicalMaterial({ map: splatTex(), transparent: true, depthWrite: false, roughness: 0.4, clearcoat: 0.3 }),
+    );
+    scene.add(m);
+    s = { m, t: 0 };
+  }
+  s.t = 0;
+  const mat = s.m.material as THREE.MeshPhysicalMaterial;
+  mat.color.set(f.juice).multiplyScalar(0.55);
+  mat.opacity = 0.7;
+  s.m.position.set(at.x * k, at.y * k, z);
+  s.m.rotation.z = rand(0, TAU);
+  s.m.scale.setScalar(f.r * rand(2.6, 3.4));
+  stains.push(s);
+}
+
+// scintille ed esplosione (punti additivi)
+const MAX_SPARKS = 500;
+const sparkGeo = new THREE.BufferGeometry();
+const sparkPos = new Float32Array(MAX_SPARKS * 3);
+const sparkCol = new Float32Array(MAX_SPARKS * 3);
+sparkGeo.setAttribute("position", new THREE.BufferAttribute(sparkPos, 3).setUsage(THREE.DynamicDrawUsage));
+sparkGeo.setAttribute("color", new THREE.BufferAttribute(sparkCol, 3).setUsage(THREE.DynamicDrawUsage));
+const sparks = new THREE.Points(
+  sparkGeo,
+  new THREE.PointsMaterial({
+    size: 0.22,
+    map: glowTex(),
+    vertexColors: true,
+    transparent: true,
+    blending: THREE.AdditiveBlending,
+    depthWrite: false,
+  }),
+);
+sparks.frustumCulled = false;
+scene.add(sparks);
+type Spark = { p: THREE.Vector3; v: THREE.Vector3; life: number; max: number; c: THREE.Color; drag: number };
+const sparkList: Spark[] = [];
+function spark(p: THREE.Vector3, v: THREE.Vector3, c: number, max: number, drag = 0.5) {
+  if (sparkList.length >= MAX_SPARKS) sparkList.shift();
+  sparkList.push({ p: p.clone(), v, life: 0, max, c: new THREE.Color(c), drag });
+}
+const boomLight = new THREE.PointLight(0xffa040, 0, 30, 1.5);
+scene.add(boomLight);
+
+// ---------- stato ----------
+type State = "title" | "play" | "dying" | "over" | "pause";
+let state: State = "title";
+let score = 0;
+let best = Number(load("best") || 0);
+let lives = 3;
+let cutCount = 0;
+let maxCombo = 0;
+let timeScale = 1;
+let slowmo = 0;
+let shake = 0;
+let hit = 0;
+let overAt = 0;
+let dyingT = 0;
+let deathReason = "";
+let waveQueue: { t: number; bomb: boolean }[] = [];
+let waveWait = 1;
+let sinceWave = 0;
+let lastBoard: Board | null = null;
+
+function load(k: string) {
+  try {
+    return localStorage.getItem(`cc-${k}`);
+  } catch {
+    return null;
+  }
+}
+function store(k: string, v: string | number) {
+  try {
+    localStorage.setItem(`cc-${k}`, String(v));
+  } catch {
+    /* niente */
+  }
+}
+
+const ui = {
+  hud: $("hud"),
+  score: $("score"),
+  best: $("best"),
+  lives: Array.from($("lives").children) as HTMLElement[],
+  mute: $("mute"),
+  pops: $("pops"),
+  flash: $("flash"),
+  title: $("title"),
+  over: $("over"),
+  pause: $("pause"),
+  reason: $("reason"),
+  final: $("final"),
+  finalSub: $("final-sub"),
+  finalBest: $("final-best"),
+  rank: $("rank"),
+  boardOver: $("board-over"),
+  nick: $("nick") as HTMLFormElement,
+  nickInput: $("nick-input") as HTMLInputElement,
+};
+
+function hud() {
+  ui.score.textContent = String(score);
+  ui.best.textContent = `RECORD ${Math.max(best, score)}`;
+  ui.lives.forEach((b, i) => b.classList.toggle("lost", i < 3 - lives));
+}
+
+function pop(html: string, cls: string, x: number, y: number) {
+  const d = document.createElement("div");
+  d.className = `pop outline ${cls}`;
+  d.innerHTML = html;
+  d.style.left = `${THREE.MathUtils.clamp(x, 70, W - 70)}px`;
+  d.style.top = `${THREE.MathUtils.clamp(y, 60, H - 40)}px`;
+  ui.pops.append(d);
+  setTimeout(() => d.remove(), 950);
+}
+
+function clearField() {
+  for (const t of thrown) if (!t.done) removeThrown(t);
+  thrown.length = 0;
+  for (const h of halves) {
+    scene.remove(h.obj);
+    h.mats.forEach((m) => m.dispose());
+  }
+  halves.length = 0;
+  dropList.length = 0;
+  sparkList.length = 0;
+  setFuse(false);
+}
+
+function reset() {
+  clearField();
+  score = 0;
+  lives = 3;
+  cutCount = 0;
+  maxCombo = 0;
+  timeScale = 1;
+  slowmo = 0;
+  waveQueue = [];
+  waveWait = 0.8;
+  sinceWave = 0;
+  combo.n = 0;
+  hud();
+}
+
+// frutti fermi nel titolo, da tagliare per gioco
+function titleFruits() {
+  const spots = [
+    [-0.42, 0.02],
+    [0, -0.12],
+    [0.42, 0.02],
+  ];
+  const kinds = ["anguria", "arancia", "kiwi", "mela", "melograno", "pesca", "ananas", "limone", "banana", "pera"];
+  for (const t of thrown) if (t.float && !t.done) removeThrown(t);
+  spots.forEach(([fx, fy], i) => spawnFloat(fx, fy, kinds[(Math.floor(Math.random() * kinds.length) + i * 3) % kinds.length]));
+}
+function spawnFloat(fx: number, fy: number, id?: string) {
+  const fruit = id ? FRUITS.find((f) => f.id === id)! : pickFruit();
+  const obj = fruit.build();
+  const sc = Math.min(1.25, halfW / 4.4);
+  obj.scale.setScalar(sc);
+  obj.rotation.set(rand(-0.4, 0.4), rand(0, TAU), rand(-0.3, 0.3));
+  scene.add(obj);
+  thrown.push({
+    fruit,
+    obj,
+    vel: new THREE.Vector3(),
+    spin: new THREE.Vector3(0, rand(0.4, 0.8), 0),
+    r: fruit.r * sc,
+    float: { x: fx, y: fy, ph: rand(0, TAU) },
+  });
+}
+
+// ---------- onde ----------
+function spawnWave() {
+  const s = score;
+  const maxN = Math.min(7, 1 + Math.floor(s / 9));
+  let n = 1 + Math.floor(Math.random() * maxN);
+  if (s < 4) n = Math.min(n, 2);
+  const together = Math.random() < 0.45;
+  const bombP = s < 6 ? 0 : Math.min(0.3, 0.1 + s / 450);
+  const maxB = s > 120 ? 3 : s > 50 ? 2 : 1;
+  let bombs = 0;
+  for (let i = 0; i < n; i++) {
+    let bomb = Math.random() < bombP && bombs < maxB;
+    if (n === 1 && s < 25) bomb = false;
+    if (bomb) bombs++;
+    waveQueue.push({ t: together ? rand(0, 0.12) : i * rand(0.2, 0.34), bomb });
+  }
+  // mai un'onda di sole bombe
+  if (bombs === n) waveQueue[0].bomb = false;
+  sinceWave = 0;
+}
+
+const speedMul = () => 1 + Math.min(0.22, score / 450);
+
+// ---------- input ----------
+type Pt = { x: number; y: number; t: number };
+const pts: Pt[] = [];
+let down = false;
+let lastPt: Pt | null = null;
+const combo = { n: 0, t: 0, x: 0, y: 0 };
+
+function canSlice() {
+  return state === "play" || state === "title";
+}
+
+canvas.addEventListener("pointerdown", (e) => {
+  if (BOT) return;
+  if (!canSlice()) return;
+  initAudio();
+  down = true;
+  canvas.setPointerCapture(e.pointerId);
+  lastPt = { x: e.clientX, y: e.clientY, t: performance.now() };
+  pts.push(lastPt);
+});
+canvas.addEventListener("pointermove", (e) => {
+  if (BOT || !down || !canSlice()) return;
+  const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [e];
+  for (const ev of evs.length ? evs : [e]) {
+    const p = { x: ev.clientX, y: ev.clientY, t: performance.now() };
+    if (lastPt) sliceSegment(lastPt, p);
+    pts.push(p);
+    lastPt = p;
+  }
+});
+const endStroke = () => {
+  down = false;
+  lastPt = null;
+  resolveCombo();
+};
+canvas.addEventListener("pointerup", endStroke);
+canvas.addEventListener("pointercancel", endStroke);
+canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+
+const _a = new THREE.Vector2();
+const _b = new THREE.Vector2();
+const _c = new THREE.Vector2();
+function segDist(p: THREE.Vector2, a: THREE.Vector2, b: THREE.Vector2) {
+  _c.subVectors(b, a);
+  const l2 = _c.lengthSq();
+  const t = l2 ? THREE.MathUtils.clamp(_a.subVectors(p, a).dot(_c) / l2, 0, 1) : 0;
+  return p.distanceTo(_b.copy(a).addScaledVector(_c, t));
+}
+
+function sliceSegment(a: Pt, b: Pt) {
+  const wa = toWorld(a.x, a.y);
+  const wb = toWorld(b.x, b.y);
+  const len = wa.distanceTo(wb);
+  const dt = Math.max(1, b.t - a.t) / 1000;
+  if (len < 0.05 || len / dt < 5) return;
+  const dir = wb.clone().sub(wa).normalize();
+  if (len / dt > 14) sfx.swish(((wa.x + wb.x) / 2 / halfW) * 0.6);
+  for (const t of thrown) {
+    if (t.done) continue;
+    const k = CAM_Z / (CAM_Z - t.obj.position.z);
+    const c = new THREE.Vector2(t.obj.position.x * k, t.obj.position.y * k);
+    if (segDist(c, wa, wb) > t.r * 1.05) continue;
+    if (!t.fruit) {
+      if (state === "play") explode(t);
+      continue;
+    }
+    const pan = t.obj.position.x / halfW;
+    cutFruit(t, dir);
+    sfx.slice(pan * 0.7);
+    if (t.float) {
+      const f = t.float;
+      setTimeout(() => state === "title" && spawnFloat(f.x, f.y), 1400);
+      continue;
+    }
+    if (state !== "play") continue;
+    score += 1;
+    cutCount++;
+    const s = toScreen(t.obj.position);
+    combo.n++;
+    combo.t = 0.2;
+    combo.x += s.x;
+    combo.y += s.y;
+    hud();
+  }
+}
+
+function resolveCombo() {
+  if (combo.n >= 3 && state === "play") {
+    const n = combo.n;
+    score += n;
+    maxCombo = Math.max(maxCombo, n);
+    pop(`${n} FRUTTI<small>COMBO +${n}</small>`, "combo", combo.x / n, combo.y / n - 40);
+    sfx.combo(n);
+    if (n >= 4) slowmo = 0.45;
+    hud();
+  } else if (combo.n > 0) maxCombo = Math.max(maxCombo, combo.n);
+  combo.n = 0;
+  combo.x = combo.y = 0;
+}
+
+function explode(t: Thrown) {
+  const p = t.obj.position.clone();
+  removeThrown(t);
+  state = "dying";
+  dyingT = 0;
+  deathReason = "BOOM!";
+  sfx.boom();
+  setFuse(false);
+  shake = 0.9;
+  hit = 1;
+  ui.flash.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 700, easing: "ease-out" });
+  boomLight.position.copy(p).setZ(2);
+  boomLight.intensity = 400;
+  for (let i = 0; i < 160; i++) {
+    const a = rand(0, TAU);
+    const sp = rand(2, 16);
+    spark(p, new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp, rand(-2, 4)), i % 3 ? 0xffa030 : 0xfff0c0, rand(0.4, 1.3), 2.5);
+  }
+  for (let i = 0; i < 40; i++) {
+    const a = rand(0, TAU);
+    spark(p, new THREE.Vector3(Math.cos(a) * rand(0.5, 3), Math.sin(a) * rand(0.5, 3), 0), 0x5a4a40, rand(1, 1.8), 1);
+  }
+}
+
+function loseLife(x: number) {
+  if (state !== "play") return;
+  lives--;
+  sfx.miss();
+  const s = toScreen(new THREE.Vector3(x, -halfH, 0));
+  pop("✕", "miss", s.x, H - 70);
+  hud();
+  if (lives <= 0) {
+    state = "dying";
+    dyingT = 0.6;
+    deathReason = "FRUTTA PERSA!";
+  }
+}
+
+// ---------- schermate ----------
+function renderBoard(el: HTMLElement, b: Board | null) {
+  if (!b || !b.rows.length) {
+    el.innerHTML = b ? "<li class='empty'>Nessuno ancora: il primo sei tu</li>" : "<li class='empty'>Classifica offline</li>";
+    return;
+  }
+  el.innerHTML = b.rows
+    .map((r) => `<li class="${r.me ? "me" : ""}"><span>${r.rank}</span><b>${r.me ? "TU" : r.tag}</b><em>${r.score}</em></li>`)
+    .join("");
+  if (b.me && b.me.rank && !b.rows.some((r) => r.me))
+    el.innerHTML += `<li class="me"><span>${b.me.rank}</span><b>TU</b><em>${b.me.score}</em></li>`;
+}
+
+function showTitle() {
+  state = "title";
+  reset();
+  ui.title.hidden = false;
+  ui.over.hidden = true;
+  ui.pause.hidden = true;
+  ui.hud.hidden = true;
+  ui.nickInput.value = player().nick || "";
+  titleFruits();
+  setIntensity(0);
+  void board(5).then((b) => renderBoard($("board-title-list"), b));
+}
+
+function startGame() {
+  initAudio();
+  if (document.activeElement instanceof HTMLElement) document.activeElement.blur();
+  reset();
+  ui.title.hidden = true;
+  ui.over.hidden = true;
+  ui.hud.hidden = false;
+  state = "play";
+  sfx.start();
+}
+
+async function gameOver() {
+  state = "over";
+  overAt = performance.now();
+  resolveCombo();
+  const isRecord = score > best;
+  if (isRecord) {
+    best = score;
+    store("best", best);
+  }
+  ui.reason.textContent = deathReason;
+  ui.final.textContent = String(score);
+  ui.finalSub.textContent = `${cutCount} frutti tagliati · combo migliore ${maxCombo >= 3 ? maxCombo : "—"}`;
+  ui.finalBest.textContent = isRecord && score > 0 ? "NUOVO RECORD!" : `Record ${best}`;
+  ui.finalBest.classList.toggle("record", isRecord && score > 0);
+  if (isRecord && score > 0) setTimeout(() => sfx.record(), 400);
+  else sfx.over();
+  ui.rank.textContent = " ";
+  ui.over.hidden = false;
+  hud();
+  renderBoard(ui.boardOver, lastBoard);
+  if (BOT) {
+    setTimeout(() => state === "over" && retry(true), 2500);
+    return;
+  }
+  if (score > 0) {
+    const rank = await submit(score, maxCombo, cutCount);
+    if (rank && state === "over") ui.rank.textContent = `Sei ${rank}° in classifica`;
+  }
+  lastBoard = await board(5);
+  if (state === "over") renderBoard(ui.boardOver, lastBoard);
+}
+
+function retry(force = false) {
+  if (!force && performance.now() - overAt < 450) return;
+  startGame();
+}
+
+function togglePause() {
+  if (state === "play") {
+    state = "pause";
+    ui.pause.hidden = false;
+    setFuse(false);
+    endStroke();
+  } else if (state === "pause") {
+    state = "play";
+    ui.pause.hidden = true;
+  }
+}
+
+function setMuteIcon() {
+  ui.mute.textContent = isMuted() ? "AUDIO OFF" : "AUDIO ON";
+  ui.mute.setAttribute("aria-pressed", String(isMuted()));
+}
+ui.mute.addEventListener("click", (e) => {
+  e.stopPropagation();
+  initAudio();
+  toggleMute();
+  setMuteIcon();
+});
+setMuteIcon();
+
+$("retry").addEventListener("click", () => retry());
+$("menu").addEventListener("click", () => {
+  if (performance.now() - overAt > 300) showTitle();
+});
+$("resume").addEventListener("click", togglePause);
+ui.nick.addEventListener("submit", (e) => {
+  e.preventDefault();
+  setNick(ui.nickInput.value);
+  ui.nickInput.blur();
+  startGame();
+});
+ui.nickInput.addEventListener("blur", () => setNick(ui.nickInput.value));
+
+addEventListener("keydown", (e) => {
+  if (e.target instanceof HTMLInputElement) return;
+  if (e.code === "KeyM") {
+    initAudio();
+    toggleMute();
+    setMuteIcon();
+  } else if (e.code === "KeyP" || e.code === "Escape") togglePause();
+  else if ((e.code === "Space" || e.code === "Enter") && state === "over") retry();
+});
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && state === "play") togglePause();
+});
+
+// ---------- bot (?bot): taglia da solo, per screenshot e riprese ----------
+const bot = { cool: 0.6, stroke: null as null | { a: THREE.Vector2; b: THREE.Vector2; t: number; dur: number } };
+function botThink(dt: number) {
+  if (state !== "play") return;
+  if (bot.stroke) {
+    const s = bot.stroke;
+    const t0 = s.t / s.dur;
+    s.t = Math.min(s.dur, s.t + dt);
+    const t1 = s.t / s.dur;
+    const p0 = s.a.clone().lerp(s.b, t0);
+    const p1 = s.a.clone().lerp(s.b, t1);
+    const now = performance.now();
+    const sp0 = toScreen(new THREE.Vector3(p0.x, p0.y, 0));
+    const sp1 = toScreen(new THREE.Vector3(p1.x, p1.y, 0));
+    const a = { x: sp0.x, y: sp0.y, t: now - dt * 1000 };
+    const b = { x: sp1.x, y: sp1.y, t: now };
+    if (!pts.length || pts[pts.length - 1].t < now - 200) pts.push(a);
+    sliceSegment(a, b);
+    pts.push(b);
+    if (s.t >= s.dur) {
+      bot.stroke = null;
+      bot.cool = rand(0.08, 0.3);
+      resolveCombo();
+    }
+    return;
+  }
+  bot.cool -= dt;
+  if (bot.cool > 0) return;
+  const live = thrown.filter((t) => !t.done && (t.fruit || params.has("boom")) && t.obj.position.y > -halfH * 0.55 && t.obj.position.y < halfH - 0.3 && (t.vel.y < 5 || t.obj.position.y > halfH * 0.2));
+  const bombs = thrown.filter((t) => !t.done && !t.fruit);
+  if (!live.length) return;
+  live.sort((p, q) => p.obj.position.y - q.obj.position.y);
+  const t = live[0];
+  const p = new THREE.Vector2(t.obj.position.x, t.obj.position.y);
+  // prova a infilare anche il frutto più vicino
+  let other: THREE.Vector2 | null = null;
+  for (const o of live) {
+    if (o === t) continue;
+    const q = new THREE.Vector2(o.obj.position.x, o.obj.position.y);
+    if (q.distanceTo(p) < 3.2) other = q;
+  }
+  const tries: [THREE.Vector2, THREE.Vector2][] = [];
+  if (other) {
+    const d = other.clone().sub(p).normalize();
+    tries.push([p.clone().addScaledVector(d, -1.3), other.clone().addScaledVector(d, 1.3)]);
+  }
+  for (let i = 0; i < 6; i++) {
+    const ang = rand(0, TAU);
+    const d = new THREE.Vector2(Math.cos(ang), Math.sin(ang));
+    tries.push([p.clone().addScaledVector(d, -1.5), p.clone().addScaledVector(d, 1.5)]);
+  }
+  for (const [a, b] of tries) {
+    if (!params.has("boom") && bombs.some((bm) => segDist(new THREE.Vector2(bm.obj.position.x, bm.obj.position.y), a, b) < bm.r + 0.5)) continue;
+    bot.stroke = { a, b, t: 0, dur: a.distanceTo(b) / 30 };
+    return;
+  }
+}
+
+// ---------- loop ----------
+let last = performance.now();
+let clock = 0;
+function frame(nowMs: number) {
+  requestAnimationFrame(frame);
+  const rawDt = Math.min(0.05, (nowMs - last) / 1000);
+  last = nowMs;
+  clock += rawDt;
+  if (state === "pause") {
+    render(rawDt);
+    return;
+  }
+
+  // rallentatore (combo grossa) e fermo immagine (esplosione)
+  if (slowmo > 0) {
+    slowmo -= rawDt;
+    timeScale = THREE.MathUtils.lerp(timeScale, 0.3, 0.2);
+  } else timeScale = THREE.MathUtils.lerp(timeScale, 1, 0.08);
+  let dt = rawDt * timeScale;
+  if (state === "dying" && deathReason === "BOOM!") dt = rawDt * (dyingT < 0.5 ? 0.04 : 0.35);
+
+  if (BOT) botThink(rawDt);
+
+  if (combo.n > 0 && !down && !bot.stroke) {
+    combo.t -= rawDt;
+    if (combo.t <= 0) resolveCombo();
+  } else if (combo.n > 0) {
+    combo.t -= rawDt;
+    if (combo.t <= -0.25) resolveCombo();
+  }
+
+  // onde
+  if (state === "play") {
+    sinceWave += dt;
+    const sm = speedMul();
+    for (const w of waveQueue) w.t -= dt;
+    waveQueue.sort((a, b) => a.t - b.t);
+    while (waveQueue.length && waveQueue[0].t <= 0) {
+      const w = waveQueue.shift()!;
+      launch(w.bomb, sm);
+    }
+    const flying = thrown.filter((t) => !t.done && !t.float).length;
+    if (!waveQueue.length) {
+      if (flying === 0) {
+        waveWait -= dt;
+        if (waveWait <= 0) {
+          spawnWave();
+          waveWait = Math.max(0.25, 0.7 - score / 300);
+        }
+      } else if (score > 35 && flying <= 1 && sinceWave > 1.5) spawnWave();
+    }
+    setIntensity(score / 60);
+  }
+
+  // oggetti in volo
+  const g = G * speedMul() * speedMul();
+  let bombAlive = false;
+  for (const t of thrown) {
+    if (t.done) continue;
+    const o = t.obj;
+    if (t.float) {
+      const f = t.float;
+      f.ph += rawDt;
+      o.position.set(f.x * halfW, f.y * halfH + Math.sin(f.ph * 1.6) * 0.18, 1.5);
+      o.rotation.y += t.spin.y * rawDt;
+      o.rotation.x = Math.sin(f.ph * 0.9) * 0.25;
+      continue;
+    }
+    t.vel.y -= g * dt;
+    o.position.addScaledVector(t.vel, dt);
+    o.rotation.x += t.spin.x * dt;
+    o.rotation.y += t.spin.y * dt;
+    o.rotation.z += t.spin.z * dt;
+    if (!t.fruit) {
+      bombAlive = true;
+      const sp = o.getObjectByName("spark") as THREE.Sprite;
+      sp.scale.setScalar(0.4 + Math.random() * 0.35);
+      if (Math.random() < 0.6) {
+        const wp = sp.getWorldPosition(new THREE.Vector3());
+        spark(wp, new THREE.Vector3(rand(-1.5, 1.5), rand(0, 2.5), rand(-1, 1)), Math.random() < 0.5 ? 0xffd070 : 0xff8030, rand(0.15, 0.4), 1.5);
+      }
+    }
+    if (o.position.y < -halfH - t.r - 1 && t.vel.y < 0) {
+      removeThrown(t);
+      if (t.fruit && state === "play") loseLife(o.position.x);
+    }
+  }
+  for (let i = thrown.length - 1; i >= 0; i--) if (thrown[i].done) thrown.splice(i, 1);
+  setFuse(bombAlive && state === "play");
+
+  // metà tagliate
+  for (let i = halves.length - 1; i >= 0; i--) {
+    const h = halves[i];
+    h.vel.y -= g * dt;
+    h.obj.position.addScaledVector(h.vel, dt);
+    h.obj.rotation.x += h.spin.x * dt;
+    h.obj.rotation.y += h.spin.y * dt;
+    h.obj.rotation.z += h.spin.z * dt;
+    h.obj.updateMatrixWorld(true);
+    h.world.copy(h.local).applyMatrix4(h.obj.matrixWorld);
+    if (h.obj.position.y < -halfH - 3) {
+      scene.remove(h.obj);
+      h.mats.forEach((m) => m.dispose());
+      halves.splice(i, 1);
+    }
+  }
+
+  // gocce
+  let n = 0;
+  for (let i = dropList.length - 1; i >= 0; i--) {
+    const d = dropList[i];
+    d.life += dt;
+    if (d.life > d.max) {
+      dropList.splice(i, 1);
+      continue;
+    }
+    d.v.y -= g * 0.7 * dt;
+    d.v.multiplyScalar(1 - 0.8 * dt);
+    d.p.addScaledVector(d.v, dt);
+  }
+  for (const d of dropList) {
+    const k = 1 - d.life / d.max;
+    const sp = d.v.length();
+    const s = d.s * Math.min(1, k * 2.5);
+    _q.setFromUnitVectors(_up, _s.copy(d.v).normalize());
+    _m.compose(d.p, _q, _s.set(s, s * (1 + Math.min(3, sp * 0.12)), s));
+    drops.setMatrixAt(n, _m);
+    drops.setColorAt(n, d.c);
+    n++;
+  }
+  drops.count = n;
+  drops.instanceMatrix.needsUpdate = true;
+  if (drops.instanceColor) drops.instanceColor.needsUpdate = true;
+
+  // scintille
+  for (let i = sparkList.length - 1; i >= 0; i--) {
+    const s = sparkList[i];
+    s.life += dt;
+    if (s.life > s.max) sparkList.splice(i, 1);
+  }
+  for (let i = 0; i < MAX_SPARKS; i++) {
+    const s = sparkList[i];
+    if (!s) {
+      sparkPos[i * 3 + 2] = 999;
+      continue;
+    }
+    s.v.multiplyScalar(1 - s.drag * dt);
+    s.v.y -= 3 * dt;
+    s.p.addScaledVector(s.v, dt);
+    const k = 1 - s.life / s.max;
+    sparkPos.set([s.p.x, s.p.y, s.p.z], i * 3);
+    sparkCol.set([s.c.r * k * 2, s.c.g * k * 2, s.c.b * k * 2], i * 3);
+  }
+  sparkGeo.attributes.position.needsUpdate = true;
+  sparkGeo.attributes.color.needsUpdate = true;
+  boomLight.intensity *= Math.pow(0.02, rawDt);
+
+  // lampi e nebbie
+  for (const s of slashes) {
+    if (!s.visible) continue;
+    s.userData.t += rawDt;
+    const k = s.userData.t / 0.16;
+    (s.material as THREE.MeshBasicMaterial).opacity = 1 - k;
+    s.scale.y = 0.12 * (1 - k) + 0.02;
+    if (k >= 1) s.visible = false;
+  }
+  for (const s of mists) {
+    if (!s.visible) continue;
+    s.userData.t += rawDt;
+    const k = s.userData.t / 0.35;
+    s.scale.setScalar(s.userData.r * (1.5 + k * 2.5));
+    (s.material as THREE.SpriteMaterial).opacity = 0.32 * (1 - k);
+    if (k >= 1) s.visible = false;
+  }
+  for (const s of stains) {
+    s.t += rawDt;
+    const mat = s.m.material as THREE.MeshPhysicalMaterial;
+    mat.opacity = s.t < 4 ? 0.7 : Math.max(0, 0.7 - (s.t - 4) * 0.35);
+    if (s.t < 0.15) s.m.scale.multiplyScalar(1 + rawDt * 1.5);
+  }
+
+  // morte
+  if (state === "dying") {
+    dyingT += rawDt;
+    if (dyingT > 1.6) void gameOver();
+  }
+
+  render(rawDt);
+}
+
+function render(rawDt: number) {
+  backdrop.tick(clock);
+  shake *= Math.pow(0.02, rawDt);
+  hit *= Math.pow(0.05, rawDt);
+  camera.position.set(rand(-1, 1) * shake * 0.5, rand(-1, 1) * shake * 0.5, CAM_Z);
+  finish.uniforms.uTime.value = clock;
+  finish.uniforms.uHit.value = hit;
+  composer.render();
+  drawTrail();
+}
+
+function drawTrail() {
+  tg.clearRect(0, 0, W, H);
+  const now = performance.now();
+  while (pts.length && now - pts[0].t > 140) pts.shift();
+  if (pts.length < 2) return;
+  // larghezza: sottile in coda, piena in testa
+  const L: { x: number; y: number }[] = [];
+  const R: { x: number; y: number }[] = [];
+  for (let i = 0; i < pts.length; i++) {
+    const p = pts[i];
+    const q = pts[Math.min(pts.length - 1, i + 1)];
+    const o = pts[Math.max(0, i - 1)];
+    let dx = q.x - o.x,
+      dy = q.y - o.y;
+    const l = Math.hypot(dx, dy) || 1;
+    dx /= l;
+    dy /= l;
+    const age = (now - p.t) / 140;
+    const w = Math.max(0.3, (1 - age) * 9) * (i / (pts.length - 1)) ** 0.6;
+    L.push({ x: p.x - dy * w, y: p.y + dx * w });
+    R.push({ x: p.x + dy * w, y: p.y - dx * w });
+  }
+  const path = () => {
+    tg.beginPath();
+    tg.moveTo(L[0].x, L[0].y);
+    for (const p of L) tg.lineTo(p.x, p.y);
+    for (let i = R.length - 1; i >= 0; i--) tg.lineTo(R[i].x, R[i].y);
+    tg.closePath();
+  };
+  tg.save();
+  tg.shadowColor = "rgba(255, 210, 140, 0.9)";
+  tg.shadowBlur = 22;
+  tg.fillStyle = "rgba(255, 236, 200, 0.55)";
+  path();
+  tg.fill();
+  tg.shadowBlur = 6;
+  tg.shadowColor = "#fff";
+  tg.fillStyle = "#fff";
+  path();
+  tg.fill();
+  tg.restore();
+}
+
+// ---------- avvio ----------
+hud();
+if (BOT) {
+  ui.title.hidden = true;
+  startGame();
+} else showTitle();
+requestAnimationFrame(frame);
