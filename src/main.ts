@@ -375,6 +375,8 @@ type State = "title" | "play" | "dying" | "over" | "pause";
 let state: State = "title";
 let score = 0;
 let best = Number(load("best") || 0);
+let bombsHit = 0;
+let hitstop = 0;
 let timeLeft = TIME;
 let lastSec = 0;
 let provaStep = 0;
@@ -418,6 +420,7 @@ const ui = {
   score: $("score"),
   best: $("best"),
   timer: $("timer"),
+  bombs: $("bombs"),
   mute: $("mute"),
   pops: $("pops"),
   flash: $("flash"),
@@ -500,6 +503,9 @@ function reset() {
   score = 0;
   timeLeft = TIME;
   lastSec = TIME;
+  bombsHit = 0;
+  hitstop = 0;
+  ui.bombs.hidden = true;
   provaStep = 0;
   cutCount = 0;
   maxCombo = 0;
@@ -784,16 +790,46 @@ const comboRing = new THREE.Mesh(
 comboRing.visible = false;
 scene.add(comboRing);
 
+// prima bomba: spazza via la frutta, combo persa, -10. Seconda bomba: fine partita.
 function explode(t: Thrown) {
   const p = t.obj.position.clone();
   removeThrown(t);
-  state = "dying";
-  dyingT = 0;
-  deathReason = "BOOM!";
+  bombsHit++;
   sfx.boom();
   setFuse(false);
-  shake = 0.9;
-  hit = 1;
+  if (bombsHit >= 2) {
+    state = "dying";
+    dyingT = 0;
+    deathReason = "BOOM!";
+    shake = 0.9;
+    hit = 1;
+  } else {
+    hitstop = 0.28;
+    shake = 0.7;
+    hit = 0.8;
+    const lost = combo.n;
+    combo.n = 0;
+    combo.x = combo.y = 0;
+    const loss = Math.min(10, score);
+    score -= loss;
+    const sp = toScreen(p);
+    pop(`−${loss}${lost ? "<small>COMBO PERSA</small>" : ""}`, "penalty", sp.x, sp.y);
+    // onda d'urto: tutto quello che vola sparisce in uno sbuffo
+    for (const o of thrown) {
+      if (o.done || o.float) continue;
+      const q = o.obj.position.clone();
+      const col = o.fruit ? o.fruit.juice : 0x5a4a40;
+      removeThrown(o);
+      for (let i = 0; i < 24; i++) {
+        const away = q.clone().sub(p).setZ(0).normalize().multiplyScalar(rand(3, 9));
+        spark(q, away.add(new THREE.Vector3(rand(-2, 2), rand(-2, 2), rand(-1, 1))), i % 3 ? col : 0xfff0c0, rand(0.3, 0.8), 2);
+      }
+    }
+    waveQueue = [];
+    waveWait = 1.4;
+    ui.bombs.hidden = false;
+    hud();
+  }
   ui.flash.animate([{ opacity: 0.95 }, { opacity: 0 }], { duration: 700, easing: "ease-out" });
   boomLight.position.copy(p).setZ(2);
   boomLight.intensity = 400;
@@ -1013,6 +1049,10 @@ function frame(nowMs: number) {
   } else timeScale = THREE.MathUtils.lerp(timeScale, 1, 0.08);
   let dt = rawDt * timeScale;
   if (state === "dying" && deathReason === "BOOM!") dt = rawDt * (dyingT < 0.5 ? 0.04 : 0.35);
+  if (hitstop > 0) {
+    hitstop -= rawDt;
+    dt = rawDt * 0.05;
+  }
 
   if (BOT) botThink(rawDt);
 

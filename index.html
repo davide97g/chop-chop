@@ -56,6 +56,9 @@
       #best { font-size: 14px; margin-top: 4px; }
       .right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
       #timer { font-size: clamp(30px, 6vmin, 48px); line-height: 1; min-width: 3ch; text-align: right; }
+      #bombs { font-size: 15px; color: var(--red); animation: pulse 0.6s ease-in-out infinite alternate; }
+      .pop.penalty { font-size: clamp(40px, 8vmin, 64px); color: var(--red); text-align: center; line-height: 0.95; }
+      .pop.penalty small { display: block; font-size: 0.4em; color: #fff; }
       #timer.low { color: var(--red); animation: pulse 0.5s ease-in-out infinite alternate; }
       button {
         font: inherit;
@@ -230,6 +233,7 @@
       </div>
       <div class="right">
         <div id="timer" class="outline" aria-label="Tempo">1:30</div>
+        <div id="bombs" class="outline" hidden>ULTIMA BOMBA!</div>
         <button id="mute" type="button" aria-pressed="false">AUDIO ON</button>
       </div>
     </div>
