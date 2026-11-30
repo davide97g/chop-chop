@@ -16,7 +16,7 @@ ab() { agent-browser "$@" >/dev/null; }
 ab set viewport 630 500
 ab open http://localhost:5187/
 ab eval 'localStorage.setItem("cc-muted","1"); 1'
-ab open http://localhost:5187/
+ab open "http://localhost:5187/?cover"
 sleep 3
 ab eval 'const s=document.createElement("style"); s.textContent="#hud,.tag,.cta,#title-board{display:none!important} .logo{margin-top:20px!important} .logo span{font-size:96px!important}"; document.head.append(s); document.activeElement.blur(); 1'
 sleep 0.5

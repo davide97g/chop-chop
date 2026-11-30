@@ -19,6 +19,8 @@ const BOT = params.has("bot");
 // ?prova: allenamento senza tempo e senza bombe, file di frutti da 3 a 10 e tutti i power-up a turno
 const PROVA = params.has("prova");
 const TIME = 90;
+const COVER = params.has("cover");
+let frozen = false;
 const TAU = Math.PI * 2;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -529,6 +531,20 @@ function titleFruits() {
   ];
   const kinds = ["anguria", "arancia", "kiwi", "mela", "melograno", "pesca", "ananas", "limone", "banana", "pera"];
   for (const t of thrown) if (t.float && !t.done) removeThrown(t);
+  if (COVER) {
+    // copertina: anguria e arancia tagliate a mezz'aria, poi tutto fermo
+    spawnFloat(-0.45, 0.0, "arancia");
+    spawnFloat(0.02, -0.18, "anguria");
+    spawnFloat(0.45, 0.04, "kiwi");
+    setTimeout(() => {
+      const f = thrown.filter((t) => t.float && !t.done);
+      cutFruit(f[1], new THREE.Vector2(1, -0.35).normalize());
+      cutFruit(f[0], new THREE.Vector2(0.4, 1).normalize());
+      cutFruit(f[2], new THREE.Vector2(-0.3, 1).normalize());
+      setTimeout(() => (frozen = true), 230);
+    }, 1200);
+    return;
+  }
   spots.forEach(([fx, fy], i) => spawnFloat(fx, fy, kinds[(Math.floor(Math.random() * kinds.length) + i * 3) % kinds.length]));
 }
 function spawnFloat(fx: number, fy: number, id?: string) {
@@ -1047,7 +1063,7 @@ function frame(nowMs: number) {
     slowmo -= rawDt;
     timeScale = THREE.MathUtils.lerp(timeScale, 0.3, 0.2);
   } else timeScale = THREE.MathUtils.lerp(timeScale, 1, 0.08);
-  let dt = rawDt * timeScale;
+  let dt = frozen ? 0 : rawDt * timeScale;
   if (state === "dying" && deathReason === "BOOM!") dt = rawDt * (dyingT < 0.5 ? 0.04 : 0.35);
   if (hitstop > 0) {
     hitstop -= rawDt;

@@ -1,8 +1,9 @@
 # Chop Chop
 
-Gioco della serie "Videogiochi della mia infanzia". Arcade di tagli: la frutta vola su dal banco del mercato,
-tu la tagli col dito o col mouse. Tre frutti persi e la partita finisce, una bomba e finisce subito.
-Tre o più frutti in un solo fendente fanno combo (dalla quarta, rallentatore).
+Gioco della serie "Videogiochi della mia infanzia". Arcade di tagli a tempo (90 s): la frutta vola su dal banco del
+mercato, tu la tagli col dito o col mouse. Tre o più frutti in un solo fendente fanno combo con bonus crescente (dalla
+quarta, rallentatore). Power-up: gelo, abbondanza, punti doppi. Prima bomba: campo spazzato, combo persa, −10;
+seconda bomba: fine partita. `?prova` è l'allenamento (file da 3 a 10 frutti, niente tempo né bombe).
 
 Three.js. Frutta fatta nel codice (`src/fruits.ts`: forme deformate, bucce e polpe disegnate su canvas, materiali
 fisici con cera / velluto / rilievo). Il taglio è vero: ogni metà è il modello intero tagliato da un piano di clipping

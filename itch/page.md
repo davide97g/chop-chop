@@ -9,7 +9,7 @@ Ricetta della pagina: `../tools/itch-page-recipe.md` (Genre `Action`, embed 960x
 ## Testi
 
 **Short description**
-> Il banco della frutta, un coltello e niente pietà. Taglia tutto, evita le bombe.
+> 90 secondi al banco della frutta: taglia tutto, fai combo, attento alle bombe.
 
 **Tags**: arcade, fruit, slicing, 3d, casual, high-score, mobile, singleplayer, short, italian
 
@@ -19,9 +19,13 @@ Ricetta della pagina: `../tools/itch-page-recipe.md` (Genre `Action`, embed 960x
 Giorno N di "Videogiochi della mia infanzia": per tutto dicembre rifaccio un gioco a cui giocavo da piccolo, uno al giorno, fino a capodanno. Tutti i giochi: https://videogiochi.davideghiotto.it
 
 CHOP CHOP
-Il mercato chiude e la frutta vola. Angurie, arance, kiwi, melograni, ananas: tagliali tutti prima che ricadano. Tre frutti persi e hai finito. Le bombe non si toccano.
+Il mercato chiude e la frutta vola. Angurie, arance, kiwi, melograni, ananas: hai 90 secondi per tagliarne il più possibile.
 
-Tre o più frutti in un colpo solo fanno combo. Dalla quarta il tempo rallenta.
+Più frutti in un colpo solo fanno combo, e il bonus cresce: da "Bel colpo" a "Macedonia totale". I frutti con l'alone sono power-up: Gelo rallenta tutto (anche l'orologio), Abbondanza fa piovere frutta dai lati, Punti doppi raddoppia ogni taglio.
+
+Le bombe: la prima spazza via la frutta, ti toglie 10 punti e la combo. La seconda chiude la partita.
+
+Allenamento: dal titolo, file di frutti da 3 a 10 senza tempo e senza bombe, per provare tutte le combo.
 
 CLASSIFICA
 Prima di giocare scegli un nick (o lascialo vuoto). La classifica pubblica è anonima, il nick lo vedo solo io.
@@ -33,5 +37,5 @@ Frutta 3D, musica ed effetti generati nel codice.
 
 ---
 
-Day N of "Videogames of my childhood". Fruit flies up from a market stall: slice it all, avoid the bombs. Drag to cut.
+Day N of "Videogames of my childhood". Fruit flies up from a market stall: 90 seconds to slice it all, chain combos, grab power-ups, dodge the bombs. Drag to cut.
 ```
