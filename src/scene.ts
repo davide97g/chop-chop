@@ -1,7 +1,7 @@
 // Il banco del mercato di sera: muro di assi, tendone a strisce, lucine, cassette di frutta.
 // Tutto dietro al piano di gioco (z = 0), scuro e caldo perché la frutta risalti.
 import * as THREE from "three";
-import { FRUITS } from "./fruits";
+import { FRUITS, makeFruit } from "./fruits";
 
 const TAU = Math.PI * 2;
 export const CAM_Z = 16;
@@ -207,7 +207,7 @@ export function buildBackdrop(scene: THREE.Scene): Backdrop {
     const kind = FRUITS[(i + 60) % FRUITS.length];
     const n = kind.id === "anguria" ? 2 : 5;
     for (let k = 0; k < n; k++) {
-      const fm = kind.build();
+      const fm = makeFruit(kind);
       const s = kind.id === "anguria" ? 0.55 : 0.5;
       fm.scale.setScalar(s);
       fm.position.set(-0.75 + (k / Math.max(1, n - 1)) * 1.5, 0.45 + (k % 2) * 0.06, (k % 2) * 0.25 - 0.1);

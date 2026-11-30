@@ -168,6 +168,27 @@ export const sfx = {
     const t = now();
     [72, 76, 79, 84].forEach((m, i) => tone(sfxBus, "square", hz(m), hz(m), t + i * 0.09, 0.2, 0.06));
   },
+  power(p: "gelo" | "abbondanza" | "doppio") {
+    const t = now();
+    if (p === "gelo") {
+      // cristalli: note alte e vetrose, poi un fruscio freddo
+      [88, 91, 95, 100, 103].forEach((m, i) => {
+        tone(sfxBus, "sine", hz(m), hz(m), t + i * 0.05, 0.5, 0.09);
+        tone(sfxBus, "triangle", hz(m + 0.1), hz(m + 0.1), t + i * 0.05, 0.3, 0.03);
+      });
+      noise(sfxBus, t, 0.9, 0.12, "highpass", 7000, 3000, 0.7);
+      tone(sfxBus, "sine", 300, 90, t, 0.5, 0.12);
+    } else if (p === "abbondanza") {
+      // fanfara di fisarmonica
+      [[69, 73, 76], [71, 74, 78], [73, 76, 81]].forEach((ch, i) =>
+        ch.forEach((m) => tone(sfxBus, "sawtooth", hz(m), hz(m), t + i * 0.12, i === 2 ? 0.55 : 0.12, 0.045, 0, 0.01)),
+      );
+      noise(sfxBus, t + 0.24, 0.2, 0.2, "highpass", 6000, 6000, 0.7);
+    } else {
+      [79, 84, 91, 96].forEach((m, i) => tone(sfxBus, "square", hz(m), hz(m), t + i * 0.06, 0.25, 0.05));
+      tone(sfxBus, "sine", hz(96), hz(96), t + 0.24, 0.6, 0.08);
+    }
+  },
   tick() {
     tone(sfxBus, "sine", 1200, 1200, now(), 0.04, 0.05);
   },

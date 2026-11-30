@@ -907,3 +907,90 @@ export function splatTex() {
   });
   return splat;
 }
+
+// modelli in cache: ogni lancio clona (geometrie, materiali e texture condivisi)
+const cache = new Map<string, THREE.Group>();
+export function makeFruit(f: Fruit) {
+  let t = cache.get(f.id);
+  if (!t) {
+    t = f.build();
+    cache.set(f.id, t);
+  }
+  return t.clone(true);
+}
+let bombTpl: THREE.Group | null = null;
+export function makeBomb() {
+  if (!bombTpl) bombTpl = buildBomb();
+  return bombTpl.clone(true);
+}
+
+// ---------- power-up ----------
+export type Power = "gelo" | "abbondanza" | "doppio";
+export const POWER_COLOR: Record<Power, number> = { gelo: 0x7fd6ff, abbondanza: 0xffc23a, doppio: 0xff5a8a };
+
+const badges = new Map<Power, THREE.Texture>();
+export function badgeTex(p: Power) {
+  let t = badges.get(p);
+  if (t) return t;
+  const col = "#" + POWER_COLOR[p].toString(16).padStart(6, "0");
+  t = tex(128, 128, (g) => {
+    g.translate(64, 64);
+    g.fillStyle = "#1f140e";
+    g.beginPath();
+    g.arc(0, 0, 58, 0, TAU);
+    g.fill();
+    g.fillStyle = col;
+    g.beginPath();
+    g.arc(0, 0, 50, 0, TAU);
+    g.fill();
+    g.strokeStyle = "#fff";
+    g.fillStyle = "#fff";
+    g.lineCap = "round";
+    if (p === "gelo") {
+      g.lineWidth = 7;
+      for (let i = 0; i < 6; i++) {
+        g.save();
+        g.rotate((i / 6) * TAU);
+        g.beginPath();
+        g.moveTo(0, 0);
+        g.lineTo(0, -36);
+        g.moveTo(0, -22);
+        g.lineTo(-10, -31);
+        g.moveTo(0, -22);
+        g.lineTo(10, -31);
+        g.stroke();
+        g.restore();
+      }
+    } else if (p === "abbondanza") {
+      const c = ["#e2403b", "#f7931e", "#7fb53a"];
+      [
+        [-15, 10],
+        [15, 10],
+        [0, -14],
+      ].forEach(([x, y], i) => {
+        g.fillStyle = "#1f140e";
+        g.beginPath();
+        g.arc(x, y, 19, 0, TAU);
+        g.fill();
+        g.fillStyle = c[i];
+        g.beginPath();
+        g.arc(x, y, 15, 0, TAU);
+        g.fill();
+        g.fillStyle = "rgba(255,255,255,0.6)";
+        g.beginPath();
+        g.arc(x - 5, y - 5, 4, 0, TAU);
+        g.fill();
+      });
+    } else {
+      g.font = "60px 'Lilita One', sans-serif";
+      g.textAlign = "center";
+      g.textBaseline = "middle";
+      g.lineWidth = 8;
+      g.strokeStyle = "#1f140e";
+      g.strokeText("×2", 0, 4);
+      g.fillText("×2", 0, 4);
+    }
+  });
+  badges.set(p, t);
+  return t;
+}

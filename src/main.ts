@@ -8,7 +8,7 @@ import { UnrealBloomPass } from "three/examples/jsm/postprocessing/UnrealBloomPa
 import { OutputPass } from "three/examples/jsm/postprocessing/OutputPass.js";
 import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
-import { FRUITS, pickFruit, buildBomb, glowTex, splatTex, type Fruit } from "./fruits";
+import { FRUITS, pickFruit, makeFruit, makeBomb, glowTex, splatTex, badgeTex, POWER_COLOR, type Fruit, type Power } from "./fruits";
 import { buildBackdrop, CAM_Z } from "./scene";
 import { initAudio, sfx, setFuse, setIntensity, toggleMute, isMuted } from "./audio";
 import { board, player, setNick, submit, type Board } from "./scores";
@@ -44,10 +44,10 @@ const bloom = new UnrealBloomPass(new THREE.Vector2(256, 256), 0.42, 0.6, 1.0);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 const finish = new ShaderPass({
-  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uHit: { value: 0 } },
+  uniforms: { tDiffuse: { value: null }, uTime: { value: 0 }, uHit: { value: 0 }, uFrost: { value: 0 }, uGold: { value: 0 } },
   vertexShader: `varying vec2 vUv; void main(){ vUv = uv; gl_Position = projectionMatrix * modelViewMatrix * vec4(position,1.0); }`,
   fragmentShader: `
-    uniform sampler2D tDiffuse; uniform float uTime; uniform float uHit; varying vec2 vUv;
+    uniform sampler2D tDiffuse; uniform float uTime; uniform float uHit; uniform float uFrost; uniform float uGold; varying vec2 vUv;
     float h(vec2 p){ return fract(sin(dot(p, vec2(12.9898,78.233))) * 43758.5453); }
     void main(){
       vec2 uv = vUv;
@@ -56,6 +56,11 @@ const finish = new ShaderPass({
       vec3 c = vec3(texture2D(tDiffuse, uv + off).r, texture2D(tDiffuse, uv).g, texture2D(tDiffuse, uv - off).b);
       float d = length((uv - 0.5) * vec2(1.1, 1.0));
       c *= mix(1.0, smoothstep(0.98, 0.2, d), 0.68);
+      // gelo: colori freddi e bordi ghiacciati; abbondanza: bordi dorati
+      float lum = dot(c, vec3(0.299, 0.587, 0.114));
+      vec3 cold = mix(vec3(lum), c, 0.55) * vec3(0.82, 0.97, 1.18) + vec3(0.02, 0.05, 0.09);
+      c = mix(c, cold, uFrost * (0.55 + 0.45 * smoothstep(0.25, 0.75, d)));
+      c += vec3(1.0, 0.72, 0.25) * uGold * smoothstep(0.45, 0.85, d) * 0.35;
       c += (h(uv * 900.0 + uTime) - 0.5) * 0.025;
       gl_FragColor = vec4(c, 1.0);
     }`,
@@ -107,6 +112,9 @@ type Thrown = {
   spin: THREE.Vector3;
   r: number;
   float?: { x: number; y: number; ph: number }; // frutti fermi nel titolo
+  power?: Power;
+  fx?: THREE.Group; // alone e distintivo del power-up (fuori dal modello, non ruotano)
+  free?: boolean; // se cade non costa una vita (abbondanza, power-up)
   done?: boolean;
 };
 type Half = {
@@ -121,36 +129,58 @@ const thrown: Thrown[] = [];
 const halves: Half[] = [];
 const G = 15;
 
-function launch(isBomb: boolean, speedMul: number) {
-  const fruit = isBomb ? null : pickFruit();
-  const obj = fruit ? fruit.build() : buildBomb();
-  const r = fruit ? fruit.r : 0.56;
-  const x0 = rand(-halfW * 0.8, halfW * 0.8);
+type Shot = { t: number; bomb: boolean; power?: Power; x0: number; apex: number; xa: number };
+
+// lancio dal basso: parte da x0, culmina all'altezza apex sopra xa (frazioni di schermo)
+function launchShot(w: Shot, speedMul: number) {
+  const r = w.bomb ? 0.56 : 0.7;
+  const x0 = w.x0 * halfW;
   const y0 = -halfH - r - 0.4;
-  const apex = rand(halfH * -0.05, halfH * 0.72);
+  const apex = w.apex * halfH;
   const g = G * speedMul * speedMul;
   const vy = Math.sqrt(2 * g * (apex - y0));
-  const ta = vy / g;
-  const xa = THREE.MathUtils.clamp(x0 + rand(-halfW * 0.7, halfW * 0.7), -halfW * 0.72, halfW * 0.72);
-  const vx = (xa - x0) / ta;
-  obj.position.set(x0, y0, rand(-0.4, 0.4));
+  const vx = (w.xa * halfW - x0) / (vy / g);
+  throwObj(w.bomb, new THREE.Vector3(x0, y0, rand(-0.4, 0.4)), new THREE.Vector3(vx, vy, 0), w.power, !!w.power);
+}
+
+function throwObj(isBomb: boolean, pos: THREE.Vector3, vel: THREE.Vector3, power?: Power, free = false) {
+  const fruit = isBomb ? null : pickFruit();
+  const obj = fruit ? makeFruit(fruit) : makeBomb();
+  const r = fruit ? fruit.r : 0.56;
+  obj.position.copy(pos);
   obj.rotation.set(rand(0, TAU), rand(0, TAU), rand(0, TAU));
   const spin = new THREE.Vector3(rand(-3, 3), rand(-3, 3), rand(-4, 4)).multiplyScalar(isBomb ? 0.4 : 1);
   scene.add(obj);
-  thrown.push({ fruit, obj, vel: new THREE.Vector3(vx, vy, 0), spin, r });
-  if (state === "play") sfx.launch(x0 / halfW);
+  const t: Thrown = { fruit, obj, vel, spin, r, power, free };
+  if (power) {
+    const fx = new THREE.Group();
+    const aura = new THREE.Sprite(
+      new THREE.SpriteMaterial({ map: glowTex(), color: POWER_COLOR[power], blending: THREE.AdditiveBlending, depthWrite: false }),
+    );
+    aura.scale.setScalar(r * 3.4);
+    aura.name = "aura";
+    fx.add(aura);
+    const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex(power), depthWrite: false, depthTest: false }));
+    badge.scale.setScalar(0.62);
+    badge.position.set(r * 0.75, r * 0.75, 1);
+    badge.renderOrder = 5;
+    fx.add(badge);
+    fx.position.copy(pos);
+    scene.add(fx);
+    t.fx = fx;
+  }
+  thrown.push(t);
+  if (state === "play") sfx.launch(pos.x / halfW);
 }
 
+// i materiali del modello sono condivisi con la cache: non si liberano qui
 function removeThrown(t: Thrown) {
   t.done = true;
   scene.remove(t.obj);
-  t.obj.traverse((o) => {
-    const m = o as THREE.Mesh;
-    if (m.isMesh || (o as THREE.Sprite).isSprite) disposeMat(m.material);
-  });
-}
-function disposeMat(m: THREE.Material | THREE.Material[]) {
-  for (const x of Array.isArray(m) ? m : [m]) x.dispose();
+  if (t.fx) {
+    scene.remove(t.fx);
+    t.fx.traverse((o) => (o as THREE.Sprite).isSprite && (o as THREE.Sprite).material.dispose());
+  }
 }
 
 // ---------- taglio ----------
@@ -216,7 +246,7 @@ function cutFruit(t: Thrown, dir: THREE.Vector2) {
 }
 
 // ---------- particelle: gocce di succo ----------
-const MAX_DROPS = 700;
+const MAX_DROPS = 1400;
 const dropGeo = new THREE.SphereGeometry(1, 10, 8);
 const dropMat = new THREE.MeshPhysicalMaterial({ roughness: 0.15, clearcoat: 1, transmission: 0, metalness: 0 });
 const drops = new THREE.InstancedMesh(dropGeo, dropMat, MAX_DROPS);
@@ -309,7 +339,7 @@ function stain(at: THREE.Vector3, f: Fruit) {
 }
 
 // scintille ed esplosione (punti additivi)
-const MAX_SPARKS = 500;
+const MAX_SPARKS = 900;
 const sparkGeo = new THREE.BufferGeometry();
 const sparkPos = new Float32Array(MAX_SPARKS * 3);
 const sparkCol = new Float32Array(MAX_SPARKS * 3);
@@ -352,7 +382,13 @@ let hit = 0;
 let overAt = 0;
 let dyingT = 0;
 let deathReason = "";
-let waveQueue: { t: number; bomb: boolean }[] = [];
+let waveQueue: Shot[] = [];
+const powers: Record<Power, number> = { gelo: 0, abbondanza: 0, doppio: 0 };
+const POWER_TIME: Record<Power, number> = { gelo: 6, abbondanza: 5, doppio: 9 };
+const POWER_NAME: Record<Power, string> = { gelo: "GELO!", abbondanza: "ABBONDANZA!", doppio: "PUNTI DOPPI!" };
+let powerCool = 6;
+let rainT = 0;
+let rainSide = 1;
 let waveWait = 1;
 let sinceWave = 0;
 let lastBoard: Board | null = null;
@@ -380,6 +416,9 @@ const ui = {
   mute: $("mute"),
   pops: $("pops"),
   flash: $("flash"),
+  frost: $("frost"),
+  gold: $("gold"),
+  powers: $("powers"),
   title: $("title"),
   over: $("over"),
   pause: $("pause"),
@@ -397,6 +436,30 @@ function hud() {
   ui.score.textContent = String(score);
   ui.best.textContent = `RECORD ${Math.max(best, score)}`;
   ui.lives.forEach((b, i) => b.classList.toggle("lost", i < 3 - lives));
+}
+
+let frostK = 0;
+let goldK = 0;
+const pills: Partial<Record<Power, HTMLElement>> = {};
+function powerHud() {
+  for (const p of Object.keys(powers) as Power[]) {
+    const on = powers[p] > 0 && state !== "title";
+    let el = pills[p];
+    if (on && !el) {
+      el = document.createElement("div");
+      el.className = `pill ${p}`;
+      el.innerHTML = `<b>${POWER_NAME[p].replace("!", "")}</b><i><span></span></i>`;
+      ui.powers.append(el);
+      pills[p] = el;
+    }
+    if (!el) continue;
+    if (!on) {
+      el.remove();
+      delete pills[p];
+      continue;
+    }
+    (el.querySelector("span") as HTMLElement).style.width = `${(powers[p] / POWER_TIME[p]) * 100}%`;
+  }
 }
 
 function pop(html: string, cls: string, x: number, y: number) {
@@ -432,6 +495,8 @@ function reset() {
   slowmo = 0;
   waveQueue = [];
   waveWait = 0.8;
+  powers.gelo = powers.abbondanza = powers.doppio = 0;
+  powerCool = 6;
   sinceWave = 0;
   combo.n = 0;
   hud();
@@ -450,7 +515,7 @@ function titleFruits() {
 }
 function spawnFloat(fx: number, fy: number, id?: string) {
   const fruit = id ? FRUITS.find((f) => f.id === id)! : pickFruit();
-  const obj = fruit.build();
+  const obj = makeFruit(fruit);
   const sc = Math.min(1.25, halfW / 4.4);
   obj.scale.setScalar(sc);
   obj.rotation.set(rand(-0.4, 0.4), rand(0, TAU), rand(-0.3, 0.3));
@@ -466,24 +531,89 @@ function spawnFloat(fx: number, fy: number, id?: string) {
 }
 
 // ---------- onde ----------
+// onde quasi sempre multiple, in formazioni che invitano alla combo
+type Pattern = "spruzzo" | "ventaglio" | "fila" | "raffica" | "doppia";
 function spawnWave() {
   const s = score;
-  const maxN = Math.min(7, 1 + Math.floor(s / 9));
-  let n = 1 + Math.floor(Math.random() * maxN);
-  if (s < 4) n = Math.min(n, 2);
-  const together = Math.random() < 0.45;
-  const bombP = s < 6 ? 0 : Math.min(0.3, 0.1 + s / 450);
-  const maxB = s > 120 ? 3 : s > 50 ? 2 : 1;
-  let bombs = 0;
+  const lo = s < 8 ? 2 : 3;
+  const hi = Math.min(10, 4 + Math.floor(s / 14));
+  let n = lo + Math.floor(Math.random() * (hi - lo + 1));
+  if (Math.random() < 0.07) n = 1; // un frutto da solo, ogni tanto
+  const pats: Pattern[] = ["spruzzo", "ventaglio", "fila", "raffica", "doppia"];
+  const pat: Pattern = n === 1 ? "spruzzo" : pats[Math.floor(Math.random() * pats.length)];
+  const shots: Shot[] = [];
+  const c = rand(-0.45, 0.45);
   for (let i = 0; i < n; i++) {
-    let bomb = Math.random() < bombP && bombs < maxB;
-    if (n === 1 && s < 25) bomb = false;
-    if (bomb) bombs++;
-    waveQueue.push({ t: together ? rand(0, 0.12) : i * rand(0.2, 0.34), bomb });
+    const u = n === 1 ? 0.5 : i / (n - 1);
+    let w: Shot;
+    switch (pat) {
+      case "ventaglio": // tutti dallo stesso punto, si aprono a ventaglio
+        w = { t: rand(0, 0.06), bomb: false, x0: c + rand(-0.06, 0.06), apex: rand(0.35, 0.55), xa: THREE.MathUtils.lerp(-0.6, 0.6, u) };
+        break;
+      case "fila": // una fila orizzontale che sale insieme
+        w = { t: rand(0, 0.05), bomb: false, x0: THREE.MathUtils.lerp(-0.7, 0.7, u), apex: 0.3 + rand(-0.04, 0.04), xa: THREE.MathUtils.lerp(-0.62, 0.62, u) };
+        break;
+      case "raffica": // uno dopo l'altro da sinistra a destra
+        w = { t: i * rand(0.1, 0.16), bomb: false, x0: THREE.MathUtils.lerp(-0.75, 0.75, u), apex: rand(0.2, 0.6), xa: THREE.MathUtils.lerp(-0.5, 0.5, u) + rand(-0.1, 0.1) };
+        break;
+      case "doppia": { // due grappoli stretti
+        const side = i % 2 ? 1 : -1;
+        w = { t: rand(0, 0.1) + (i % 2) * 0.25, bomb: false, x0: side * 0.45 + rand(-0.08, 0.08), apex: rand(0.3, 0.5), xa: side * 0.35 + rand(-0.12, 0.12) };
+        break;
+      }
+      default:
+        w = { t: rand(0, 0.35), bomb: false, x0: rand(-0.8, 0.8), apex: rand(-0.05, 0.7), xa: rand(-0.7, 0.7) };
+    }
+    shots.push(w);
   }
-  // mai un'onda di sole bombe
-  if (bombs === n) waveQueue[0].bomb = false;
+  // bombe: più rare in formazione, mai l'onda intera
+  const bombP = s < 6 ? 0 : Math.min(0.22, 0.07 + s / 600);
+  const maxB = Math.min(n - 1, s > 120 ? 3 : s > 50 ? 2 : 1);
+  let bombs = 0;
+  for (const w of shots) {
+    if (bombs >= maxB) break;
+    if (Math.random() < bombP) {
+      w.bomb = true;
+      bombs++;
+    }
+  }
+  // un power-up ogni tanto
+  if (s >= 6 && powerCool <= 0 && !activePower() && Math.random() < 0.35) {
+    const w = shots.find((x) => !x.bomb);
+    if (w) {
+      const ps: Power[] = ["gelo", "abbondanza", "doppio"];
+      w.power = ps[Math.floor(Math.random() * ps.length)];
+      powerCool = rand(9, 15);
+    }
+  }
+  waveQueue.push(...shots);
   sinceWave = 0;
+}
+
+function activePower() {
+  return powers.gelo > 0 || powers.abbondanza > 0 || powers.doppio > 0;
+}
+
+// abbondanza: frutta a pioggia dai lati
+function rainFruit() {
+  rainSide = -rainSide;
+  const x = rainSide * (halfW + 0.8);
+  const y = rand(-halfH * 0.7, -halfH * 0.1);
+  const vel = new THREE.Vector3(-rainSide * rand(4, 9), rand(8, 13), 0);
+  throwObj(false, new THREE.Vector3(x, y, rand(-0.3, 0.3)), vel, undefined, true);
+}
+
+function activate(p: Power, at: THREE.Vector3) {
+  powers[p] = POWER_TIME[p];
+  sfx.power(p);
+  pop(POWER_NAME[p], `power ${p}`, W / 2, H * 0.32);
+  for (let i = 0; i < 70; i++) {
+    const a = rand(0, TAU);
+    const sp = rand(3, 11);
+    spark(at, new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp, rand(-1, 2)), POWER_COLOR[p], rand(0.4, 0.9), 2);
+  }
+  if (p === "abbondanza") rainT = 0;
+  shake = Math.max(shake, 0.25);
 }
 
 const speedMul = () => 1 + Math.min(0.22, score / 450);
@@ -555,6 +685,7 @@ function sliceSegment(a: Pt, b: Pt) {
       continue;
     }
     const pan = t.obj.position.x / halfW;
+    if (t.power && state === "play") activate(t.power, t.obj.position);
     cutFruit(t, dir);
     sfx.slice(pan * 0.7);
     if (t.float) {
@@ -563,7 +694,7 @@ function sliceSegment(a: Pt, b: Pt) {
       continue;
     }
     if (state !== "play") continue;
-    score += 1;
+    score += powers.doppio > 0 ? 2 : 1;
     cutCount++;
     const s = toScreen(t.obj.position);
     combo.n++;
@@ -574,19 +705,48 @@ function sliceSegment(a: Pt, b: Pt) {
   }
 }
 
+const COMBO_TITLE = ["", "", "", "BEL COLPO", "CHE LAMA!", "MACEDONIA!", "MACEDONIA!", "FRULLATO!", "FRULLATO!"];
 function resolveCombo() {
   if (combo.n >= 3 && state === "play") {
     const n = combo.n;
-    score += n;
+    // bonus che cresce: 3 → 3, 4 → 5, 5 → 8, 6 → 12, 7 → 17…
+    let bonus = n + ((n - 3) * (n - 2)) / 2;
+    if (powers.doppio > 0) bonus *= 2;
+    score += bonus;
     maxCombo = Math.max(maxCombo, n);
-    pop(`${n} FRUTTI<small>COMBO +${n}</small>`, "combo", combo.x / n, combo.y / n - 40);
+    const title = COMBO_TITLE[Math.min(n, COMBO_TITLE.length - 1)] || "MACEDONIA TOTALE!";
+    const big = n >= 5 ? " big" : "";
+    pop(`<em>${title}</em>${n} FRUTTI<small>+${bonus}</small>`, `combo${big}`, combo.x / n, combo.y / n - 40);
     sfx.combo(n);
-    if (n >= 4) slowmo = 0.45;
+    comboBurst(toWorld(combo.x / n, combo.y / n), n);
+    if (n >= 4) slowmo = 0.35 + Math.min(0.4, (n - 4) * 0.08);
+    shake = Math.max(shake, 0.08 * n);
+    ui.score.animate([{ transform: "scale(1.35)" }, { transform: "scale(1)" }], { duration: 350, easing: "ease-out" });
     hud();
   } else if (combo.n > 0) maxCombo = Math.max(maxCombo, combo.n);
   combo.n = 0;
   combo.x = combo.y = 0;
 }
+
+function comboBurst(c: THREE.Vector2, n: number) {
+  const p = new THREE.Vector3(c.x, c.y, 1);
+  const k = 30 + n * 12;
+  for (let i = 0; i < k; i++) {
+    const a = (i / k) * TAU;
+    const sp = rand(5, 7 + n);
+    spark(p, new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp, 0), i % 2 ? 0xffd060 : 0xfff2c0, rand(0.35, 0.6), 4);
+  }
+  comboRing.visible = true;
+  comboRing.position.copy(p);
+  comboRing.userData.t = 0;
+  comboRing.userData.n = n;
+}
+const comboRing = new THREE.Mesh(
+  new THREE.RingGeometry(0.9, 1, 64),
+  new THREE.MeshBasicMaterial({ color: 0xffd060, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false }),
+);
+comboRing.visible = false;
+scene.add(comboRing);
 
 function explode(t: Thrown) {
   const p = t.obj.position.clone();
@@ -661,6 +821,9 @@ function startGame() {
   ui.hud.hidden = false;
   state = "play";
   sfx.start();
+  // debug: ?power=gelo|abbondanza|doppio parte con un power-up dopo 2 s
+  const dbg = params.get("power") as Power | null;
+  if (dbg && dbg in powers) setTimeout(() => state === "play" && activate(dbg, new THREE.Vector3(0, 0, 0)), 2000);
 }
 
 async function gameOver() {
@@ -831,6 +994,14 @@ function frame(nowMs: number) {
 
   if (BOT) botThink(rawDt);
 
+  // power-up: il tempo dei power scorre normale, il gelo rallenta il mondo
+  for (const p of Object.keys(powers) as Power[]) powers[p] = Math.max(0, powers[p] - (state === "play" ? rawDt : 0));
+  if (state === "play" && powerCool > 0) powerCool -= rawDt;
+  frostK = THREE.MathUtils.lerp(frostK, powers.gelo > 0 ? 1 : 0, 0.08);
+  goldK = THREE.MathUtils.lerp(goldK, powers.abbondanza > 0 ? 1 : 0, 0.08);
+  if (powers.gelo > 0) dt *= 0.4;
+  powerHud();
+
   if (combo.n > 0 && !down && !bot.stroke) {
     combo.t -= rawDt;
     if (combo.t <= 0) resolveCombo();
@@ -840,14 +1011,20 @@ function frame(nowMs: number) {
   }
 
   // onde
-  if (state === "play") {
+  if (state === "play" && powers.abbondanza > 0) {
+    rainT -= rawDt;
+    while (rainT <= 0) {
+      rainFruit();
+      rainT += 0.09;
+    }
+  } else if (state === "play") {
     sinceWave += dt;
     const sm = speedMul();
     for (const w of waveQueue) w.t -= dt;
     waveQueue.sort((a, b) => a.t - b.t);
     while (waveQueue.length && waveQueue[0].t <= 0) {
       const w = waveQueue.shift()!;
-      launch(w.bomb, sm);
+      launchShot(w, sm);
     }
     const flying = thrown.filter((t) => !t.done && !t.float).length;
     if (!waveQueue.length) {
@@ -857,7 +1034,7 @@ function frame(nowMs: number) {
           spawnWave();
           waveWait = Math.max(0.25, 0.7 - score / 300);
         }
-      } else if (score > 35 && flying <= 1 && sinceWave > 1.5) spawnWave();
+      } else if (flying <= (score > 40 ? 2 : 1) && sinceWave > 1.3) spawnWave();
     }
     setIntensity(score / 60);
   }
@@ -881,6 +1058,16 @@ function frame(nowMs: number) {
     o.rotation.x += t.spin.x * dt;
     o.rotation.y += t.spin.y * dt;
     o.rotation.z += t.spin.z * dt;
+    if (t.fx) {
+      t.fx.position.copy(o.position);
+      const aura = t.fx.getObjectByName("aura") as THREE.Sprite;
+      aura.scale.setScalar(t.r * (3.2 + Math.sin(clock * 9) * 0.35));
+      if (Math.random() < 0.7) {
+        const a = rand(0, TAU);
+        const q = o.position.clone().add(new THREE.Vector3(Math.cos(a) * t.r, Math.sin(a) * t.r, 0.5));
+        spark(q, new THREE.Vector3(Math.cos(a) * 1.2, Math.sin(a) * 1.2 + 0.5, 0), POWER_COLOR[t.power!], rand(0.3, 0.6), 1);
+      }
+    }
     if (!t.fruit) {
       bombAlive = true;
       const sp = o.getObjectByName("spark") as THREE.Sprite;
@@ -892,7 +1079,7 @@ function frame(nowMs: number) {
     }
     if (o.position.y < -halfH - t.r - 1 && t.vel.y < 0) {
       removeThrown(t);
-      if (t.fruit && state === "play") loseLife(o.position.x);
+      if (t.fruit && !t.free && state === "play") loseLife(o.position.x);
     }
   }
   for (let i = thrown.length - 1; i >= 0; i--) if (thrown[i].done) thrown.splice(i, 1);
@@ -989,6 +1176,14 @@ function frame(nowMs: number) {
     if (s.t < 0.15) s.m.scale.multiplyScalar(1 + rawDt * 1.5);
   }
 
+  if (comboRing.visible) {
+    comboRing.userData.t += rawDt;
+    const k = comboRing.userData.t / 0.45;
+    comboRing.scale.setScalar(0.5 + k * (2 + comboRing.userData.n * 0.4));
+    (comboRing.material as THREE.MeshBasicMaterial).opacity = 1 - k;
+    if (k >= 1) comboRing.visible = false;
+  }
+
   // morte
   if (state === "dying") {
     dyingT += rawDt;
@@ -1005,6 +1200,10 @@ function render(rawDt: number) {
   camera.position.set(rand(-1, 1) * shake * 0.5, rand(-1, 1) * shake * 0.5, CAM_Z);
   finish.uniforms.uTime.value = clock;
   finish.uniforms.uHit.value = hit;
+  finish.uniforms.uFrost.value = frostK;
+  finish.uniforms.uGold.value = goldK;
+  ui.frost.style.opacity = String(frostK);
+  ui.gold.style.opacity = String(goldK * 0.9);
   composer.render();
   drawTrail();
 }
