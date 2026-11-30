@@ -16,6 +16,9 @@ import { board, player, setNick, submit, type Board } from "./scores";
 const $ = (id: string) => document.getElementById(id)!;
 const params = new URLSearchParams(location.search);
 const BOT = params.has("bot");
+// ?prova: allenamento senza tempo e senza bombe, file di frutti da 3 a 10 e tutti i power-up a turno
+const PROVA = params.has("prova");
+const TIME = 90;
 const TAU = Math.PI * 2;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
 
@@ -372,7 +375,9 @@ type State = "title" | "play" | "dying" | "over" | "pause";
 let state: State = "title";
 let score = 0;
 let best = Number(load("best") || 0);
-let lives = 3;
+let timeLeft = TIME;
+let lastSec = 0;
+let provaStep = 0;
 let cutCount = 0;
 let maxCombo = 0;
 let timeScale = 1;
@@ -412,7 +417,7 @@ const ui = {
   hud: $("hud"),
   score: $("score"),
   best: $("best"),
-  lives: Array.from($("lives").children) as HTMLElement[],
+  timer: $("timer"),
   mute: $("mute"),
   pops: $("pops"),
   flash: $("flash"),
@@ -435,7 +440,12 @@ const ui = {
 function hud() {
   ui.score.textContent = String(score);
   ui.best.textContent = `RECORD ${Math.max(best, score)}`;
-  ui.lives.forEach((b, i) => b.classList.toggle("lost", i < 3 - lives));
+  if (PROVA) ui.timer.textContent = "PROVA";
+  else {
+    const t = Math.ceil(timeLeft);
+    ui.timer.textContent = `${Math.floor(t / 60)}:${String(t % 60).padStart(2, "0")}`;
+    ui.timer.classList.toggle("low", t <= 10 && state === "play");
+  }
 }
 
 let frostK = 0;
@@ -488,7 +498,9 @@ function clearField() {
 function reset() {
   clearField();
   score = 0;
-  lives = 3;
+  timeLeft = TIME;
+  lastSec = TIME;
+  provaStep = 0;
   cutCount = 0;
   maxCombo = 0;
   timeScale = 1;
@@ -534,6 +546,7 @@ function spawnFloat(fx: number, fy: number, id?: string) {
 // onde quasi sempre multiple, in formazioni che invitano alla combo
 type Pattern = "spruzzo" | "ventaglio" | "fila" | "raffica" | "doppia";
 function spawnWave() {
+  if (PROVA) return spawnProva();
   const s = score;
   const lo = s < 8 ? 2 : 3;
   const hi = Math.min(10, 4 + Math.floor(s / 14));
@@ -567,8 +580,8 @@ function spawnWave() {
     shots.push(w);
   }
   // bombe: più rare in formazione, mai l'onda intera
-  const bombP = s < 6 ? 0 : Math.min(0.22, 0.07 + s / 600);
-  const maxB = Math.min(n - 1, s > 120 ? 3 : s > 50 ? 2 : 1);
+  const bombP = PROVA || s < 15 ? 0 : Math.min(0.1, 0.03 + s / 1500);
+  const maxB = Math.min(n - 1, s > 150 ? 2 : 1);
   let bombs = 0;
   for (const w of shots) {
     if (bombs >= maxB) break;
@@ -586,6 +599,29 @@ function spawnWave() {
       powerCool = rand(9, 15);
     }
   }
+  waveQueue.push(...shots);
+  sinceWave = 0;
+}
+
+// allenamento: file sempre più lunghe (3 → 10), un power-up ogni tre onde
+function spawnProva() {
+  const n = 3 + (provaStep % 8);
+  const shots: Shot[] = [];
+  const pat = provaStep % 2 ? "ventaglio" : "fila";
+  const c = rand(-0.3, 0.3);
+  for (let i = 0; i < n; i++) {
+    const u = i / (n - 1);
+    shots.push(
+      pat === "fila"
+        ? { t: 0, bomb: false, x0: THREE.MathUtils.lerp(-0.8, 0.8, u), apex: 0.3, xa: THREE.MathUtils.lerp(-0.72, 0.72, u) }
+        : { t: rand(0, 0.04), bomb: false, x0: c, apex: 0.45, xa: THREE.MathUtils.lerp(-0.7, 0.7, u) },
+    );
+  }
+  if (provaStep % 3 === 2 && !activePower()) {
+    const ps: Power[] = ["gelo", "abbondanza", "doppio"];
+    shots[Math.floor(n / 2)].power = ps[Math.floor(provaStep / 3) % 3];
+  }
+  provaStep++;
   waveQueue.push(...shots);
   sinceWave = 0;
 }
@@ -769,20 +805,6 @@ function explode(t: Thrown) {
   for (let i = 0; i < 40; i++) {
     const a = rand(0, TAU);
     spark(p, new THREE.Vector3(Math.cos(a) * rand(0.5, 3), Math.sin(a) * rand(0.5, 3), 0), 0x5a4a40, rand(1, 1.8), 1);
-  }
-}
-
-function loseLife(x: number) {
-  if (state !== "play") return;
-  lives--;
-  sfx.miss();
-  const s = toScreen(new THREE.Vector3(x, -halfH, 0));
-  pop("✕", "miss", s.x, H - 70);
-  hud();
-  if (lives <= 0) {
-    state = "dying";
-    dyingT = 0.6;
-    deathReason = "FRUTTA PERSA!";
   }
 }
 
@@ -1001,6 +1023,23 @@ function frame(nowMs: number) {
   goldK = THREE.MathUtils.lerp(goldK, powers.abbondanza > 0 ? 1 : 0, 0.08);
   if (powers.gelo > 0) dt *= 0.4;
   powerHud();
+  if (state === "play" && !PROVA) {
+    timeLeft -= rawDt * (powers.gelo > 0 ? 0.4 : 1); // il gelo rallenta anche l'orologio
+    const sec = Math.ceil(timeLeft);
+    if (sec !== lastSec) {
+      lastSec = sec;
+      if (sec <= 10 && sec > 0) sfx.tick();
+      hud();
+    }
+    if (timeLeft <= 0) {
+      timeLeft = 0;
+      state = "dying";
+      dyingT = 0.8;
+      deathReason = "TEMPO!";
+      sfx.over();
+      hud();
+    }
+  }
 
   if (combo.n > 0 && !down && !bot.stroke) {
     combo.t -= rawDt;
@@ -1034,7 +1073,7 @@ function frame(nowMs: number) {
           spawnWave();
           waveWait = Math.max(0.25, 0.7 - score / 300);
         }
-      } else if (flying <= (score > 40 ? 2 : 1) && sinceWave > 1.3) spawnWave();
+      } else if (!PROVA && flying <= (score > 40 ? 2 : 1) && sinceWave > 1.3) spawnWave();
     }
     setIntensity(score / 60);
   }
@@ -1079,7 +1118,6 @@ function frame(nowMs: number) {
     }
     if (o.position.y < -halfH - t.r - 1 && t.vel.y < 0) {
       removeThrown(t);
-      if (t.fruit && !t.free && state === "play") loseLife(o.position.x);
     }
   }
   for (let i = thrown.length - 1; i >= 0; i--) if (thrown[i].done) thrown.splice(i, 1);

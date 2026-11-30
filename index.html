@@ -55,19 +55,8 @@
       #score { font-size: clamp(42px, 8vmin, 68px); line-height: 1; color: var(--gold); }
       #best { font-size: 14px; margin-top: 4px; }
       .right { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; }
-      #lives { display: flex; gap: 4px; }
-      #lives b {
-        font-family: "Lilita One", sans-serif;
-        font-weight: 400;
-        font-size: clamp(28px, 5.5vmin, 42px);
-        line-height: 1;
-        color: rgba(255, 255, 255, 0.18);
-        -webkit-text-stroke: 2px rgba(255, 255, 255, 0.45);
-        transition: color 0.2s, transform 0.2s;
-      }
-      #lives b:nth-child(1) { font-size: clamp(22px, 4.2vmin, 32px); }
-      #lives b:nth-child(2) { font-size: clamp(25px, 4.8vmin, 37px); }
-      #lives b.lost { color: var(--red); -webkit-text-stroke: 2px var(--ink); transform: scale(1.1); }
+      #timer { font-size: clamp(30px, 6vmin, 48px); line-height: 1; min-width: 3ch; text-align: right; }
+      #timer.low { color: var(--red); animation: pulse 0.5s ease-in-out infinite alternate; }
       button {
         font: inherit;
         cursor: pointer;
@@ -240,14 +229,14 @@
         <div id="powers"></div>
       </div>
       <div class="right">
-        <div id="lives" aria-label="Frutti persi"><b>✕</b><b>✕</b><b>✕</b></div>
+        <div id="timer" class="outline" aria-label="Tempo">1:30</div>
         <button id="mute" type="button" aria-pressed="false">AUDIO ON</button>
       </div>
     </div>
 
     <div id="title" class="screen">
       <h1 class="logo outline"><span>CHOP</span><span>CHOP</span></h1>
-      <p class="tag">Il banco della frutta. Taglia tutto, non le bombe.</p>
+      <p class="tag">90 secondi al banco della frutta. Taglia tutto, non le bombe.</p>
       <div class="spacer"></div>
       <div class="cta">
         <form id="nick" class="nick" autocomplete="off">
@@ -255,6 +244,7 @@
           <button id="play" class="big" type="submit">GIOCA</button>
         </form>
         <p class="hint">Trascina col mouse premuto o col dito per tagliare</p>
+        <p class="hint"><a href="?prova" style="color: var(--gold)">Allenamento: tutte le combo, senza tempo né bombe</a></p>
         <p class="small">Il nick lo vede solo Davide, la classifica pubblica è anonima.</p>
       </div>
       <div id="title-board" class="panel">
