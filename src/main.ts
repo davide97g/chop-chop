@@ -20,6 +20,17 @@ const BOT = params.has("bot");
 const PROVA = params.has("prova");
 const TIME = 90;
 const COVER = params.has("cover");
+// Debug per le riprese (nessun effetto senza parametri):
+// ?bot=combo: ogni onda è una fila lunga (?fila=N frutti, 10 di default, 3-12) che sale insieme; il bot aspetta l'apice
+// e la taglia tutta con un fendente solo. ?bomba=3,8: una bomba lanciata al secondo 3 e al secondo 8 di partita
+// (secondi di gioco dal via, il gelo non li rallenta). Col bot normale la bomba viene schivata, con &boom tagliata.
+const BOT_COMBO = params.get("bot") === "combo";
+const FILA = Math.max(3, Math.min(12, Math.round(Number(params.get("fila"))) || 10));
+const BOMBA_AT = (params.get("bomba") || "")
+  .split(",")
+  .map(Number)
+  .filter((x) => x > 0)
+  .sort((a, b) => a - b);
 let frozen = false;
 const TAU = Math.PI * 2;
 const rand = (a: number, b: number) => a + Math.random() * (b - a);
@@ -400,6 +411,9 @@ let rainT = 0;
 let rainSide = 1;
 let waveWait = 1;
 let sinceWave = 0;
+let filaStep = 0;
+let playT = 0;
+let bombaNext = 0;
 let lastBoard: Board | null = null;
 
 function load(k: string) {
@@ -518,6 +532,9 @@ function reset() {
   powers.gelo = powers.abbondanza = powers.doppio = 0;
   powerCool = 6;
   sinceWave = 0;
+  filaStep = 0;
+  playT = 0;
+  bombaNext = 0;
   combo.n = 0;
   hud();
 }
@@ -569,6 +586,7 @@ function spawnFloat(fx: number, fy: number, id?: string) {
 type Pattern = "spruzzo" | "ventaglio" | "fila" | "raffica" | "doppia";
 function spawnWave() {
   if (PROVA) return spawnProva();
+  if (BOT_COMBO) return spawnFila();
   const s = score;
   const lo = s < 8 ? 2 : 3;
   const hi = Math.min(10, 4 + Math.floor(s / 14));
@@ -644,6 +662,19 @@ function spawnProva() {
     shots[Math.floor(n / 2)].power = ps[Math.floor(provaStep / 3) % 3];
   }
   provaStep++;
+  waveQueue.push(...shots);
+  sinceWave = 0;
+}
+
+// ?bot=combo: una fila lunga, tutti lanciati insieme con lo stesso apice (alternando fila dritta e ventaglio dal centro)
+function spawnFila() {
+  const shots: Shot[] = [];
+  for (let i = 0; i < FILA; i++) {
+    const u = i / (FILA - 1);
+    const xa = THREE.MathUtils.lerp(-0.72, 0.72, u);
+    shots.push(filaStep % 2 ? { t: 0, bomb: false, x0: 0, apex: 0.4, xa } : { t: 0, bomb: false, x0: THREE.MathUtils.lerp(-0.8, 0.8, u), apex: 0.3, xa });
+  }
+  filaStep++;
   waveQueue.push(...shots);
   sinceWave = 0;
 }
@@ -1013,6 +1044,7 @@ function botThink(dt: number) {
     }
     return;
   }
+  if (BOT_COMBO) return botCombo();
   bot.cool -= dt;
   if (bot.cool > 0) return;
   const live = thrown.filter((t) => !t.done && (t.fruit || params.has("boom")) && t.obj.position.y > -halfH * 0.55 && t.obj.position.y < halfH - 0.3 && (t.vel.y < 5 || t.obj.position.y > halfH * 0.2));
@@ -1043,6 +1075,20 @@ function botThink(dt: number) {
     bot.stroke = { a, b, t: 0, dur: a.distanceTo(b) / 30 };
     return;
   }
+}
+
+// ?bot=combo: appena tutta la fila ha passato l'apice (ferma in alto), un fendente orizzontale da un capo all'altro
+function botCombo() {
+  const live = thrown.filter((t) => !t.done && t.fruit && !t.float);
+  if (live.length < 3) return;
+  if (live.some((t) => t.vel.y > 0 || t.obj.position.y < -halfH * 0.3)) return;
+  const k = (t: Thrown) => CAM_Z / (CAM_Z - t.obj.position.z);
+  const xs = live.map((t) => t.obj.position.x * k(t));
+  const y = live.reduce((a, t) => a + t.obj.position.y * k(t), 0) / live.length;
+  const a = new THREE.Vector2(Math.min(...xs) - 1.2, y);
+  const b = new THREE.Vector2(Math.max(...xs) + 1.2, y);
+  if (thrown.some((t) => !t.done && !t.fruit && segDist(new THREE.Vector2(t.obj.position.x, t.obj.position.y), a, b) < t.r + 0.5)) return;
+  bot.stroke = { a, b, t: 0, dur: a.distanceTo(b) / 80 };
 }
 
 // ---------- loop ----------
@@ -1079,6 +1125,14 @@ function frame(nowMs: number) {
   goldK = THREE.MathUtils.lerp(goldK, powers.abbondanza > 0 ? 1 : 0, 0.08);
   if (powers.gelo > 0) dt *= 0.4;
   powerHud();
+  // ?bomba=N: bombe a comando
+  if (state === "play") {
+    playT += rawDt;
+    while (bombaNext < BOMBA_AT.length && playT >= BOMBA_AT[bombaNext]) {
+      bombaNext++;
+      launchShot({ t: 0, bomb: true, x0: 0.1, apex: 0.35, xa: 0 }, speedMul());
+    }
+  }
   if (state === "play" && !PROVA) {
     timeLeft -= rawDt * (powers.gelo > 0 ? 0.4 : 1); // il gelo rallenta anche l'orologio
     const sec = Math.ceil(timeLeft);

@@ -18,4 +18,10 @@ bun run check   # typecheck
 ```
 
 Comandi: trascina col mouse premuto o col dito. M audio, P pausa, Spazio riprova.
-Debug: `?bot` gioca da solo (screenshot e riprese), `?bot&boom` taglia anche le bombe.
+Debug (riprese e screenshot, nessun effetto senza parametri):
+- `?bot` gioca da solo, `?bot&boom` taglia anche le bombe.
+- `?bot=combo`: ogni onda è una fila lunga lanciata insieme (`&fila=N` frutti, 10 di default, 3-12; fila dritta e
+  ventaglio a turno, niente bombe casuali) e il bot la taglia tutta con un fendente solo appena passa l'apice.
+- `?bomba=2,4`: una bomba lanciata al secondo 2 e una al secondo 4 di partita (secondi di gioco dal via, il gelo non
+  li rallenta). Col bot normale la bomba viene schivata, con `&boom` tagliata. Si combina con gli altri parametri.
+- `?power=gelo|abbondanza|doppio` parte con quel power-up dopo 2 s.
