@@ -16,7 +16,7 @@ Ricetta della pagina: `../tools/itch-page-recipe.md` (Genre `Action`, embed 960x
 **Description**
 
 ```
-Giorno N di "Videogiochi della mia infanzia": per tutto dicembre rifaccio un gioco a cui giocavo da piccolo, uno al giorno, fino a capodanno. Tutti i giochi: https://videogiochi.davideghiotto.it
+Giorno 6 di "Videogiochi della mia infanzia": per tutto dicembre rifaccio un gioco a cui giocavo da piccolo, uno al giorno, fino a capodanno. Tutti i giochi: https://videogiochi.davideghiotto.it
 
 CHOP CHOP
 Il mercato chiude e la frutta vola. Angurie, arance, kiwi, melograni, ananas: hai 90 secondi per tagliarne il più possibile.
@@ -37,5 +37,5 @@ Frutta 3D, musica ed effetti generati nel codice.
 
 ---
 
-Day N of "Videogames of my childhood". Fruit flies up from a market stall: 90 seconds to slice it all, chain combos, grab power-ups, dodge the bombs. Drag to cut.
+Day 6 of "Videogames of my childhood". Fruit flies up from a market stall: 90 seconds to slice it all, chain combos, grab power-ups, dodge the bombs. Drag to cut.
 ```
