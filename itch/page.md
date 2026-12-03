@@ -28,7 +28,7 @@ Le bombe: la prima spazza via la frutta, ti toglie 10 punti e la combo. La secon
 Allenamento: dal titolo, file di frutti da 3 a 10 senza tempo e senza bombe, per provare tutte le combo.
 
 CLASSIFICA
-Prima di giocare scegli un nick (o lascialo vuoto). La classifica pubblica è anonima, il nick lo vedo solo io.
+Prima di giocare scegli un nick (o lascialo vuoto): il nick compare in classifica, senza nick sei "anonimo #TAG".
 
 COMANDI
 Trascina col mouse premuto, o col dito da telefono. M audio, P pausa.

@@ -190,6 +190,7 @@
       .board li { display: grid; grid-template-columns: 2em 1fr auto; gap: 8px; padding: 2px 0; text-align: left; }
       .board li span { opacity: 0.55; }
       .board li em { font-style: normal; }
+      .board li b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .board li.me { color: #b5361f; }
       .board li.empty { display: block; opacity: 0.6; font-size: 12px; text-align: center; }
       .board-head { font-family: "Lilita One", sans-serif; font-size: 16px; letter-spacing: 0.04em; }
@@ -249,7 +250,7 @@
         </form>
         <p class="hint">Trascina col mouse premuto o col dito per tagliare</p>
         <p class="hint"><a href="?prova" style="color: var(--gold)">Allenamento: tutte le combo, senza tempo né bombe</a></p>
-        <p class="small">Il nick lo vede solo Davide, la classifica pubblica è anonima.</p>
+        <p class="small">Il nick compare in classifica.</p>
       </div>
       <div id="title-board" class="panel">
         <div class="board-head">CLASSIFICA</div>

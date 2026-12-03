@@ -11,7 +11,7 @@ import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment
 import { FRUITS, pickFruit, makeFruit, makeBomb, glowTex, splatTex, badgeTex, POWER_COLOR, type Fruit, type Power } from "./fruits";
 import { buildBackdrop, CAM_Z } from "./scene";
 import { initAudio, sfx, setFuse, setIntensity, toggleMute, isMuted } from "./audio";
-import { board, player, setNick, submit, type Board } from "./scores";
+import { board, esc, player, setNick, shownName, submit, type Board } from "./scores";
 
 const $ = (id: string) => document.getElementById(id)!;
 const params = new URLSearchParams(location.search);
@@ -867,7 +867,7 @@ function renderBoard(el: HTMLElement, b: Board | null) {
     return;
   }
   el.innerHTML = b.rows
-    .map((r) => `<li class="${r.me ? "me" : ""}"><span>${r.rank}</span><b>${r.me ? "TU" : r.tag}</b><em>${r.score}</em></li>`)
+    .map((r) => `<li class="${r.me ? "me" : ""}"><span>${r.rank}</span><b>${r.me ? "TU" : esc(shownName(r))}</b><em>${r.score}</em></li>`)
     .join("");
   if (b.me && b.me.rank && !b.rows.some((r) => r.me))
     el.innerHTML += `<li class="me"><span>${b.me.rank}</span><b>TU</b><em>${b.me.score}</em></li>`;
