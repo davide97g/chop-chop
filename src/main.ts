@@ -10,6 +10,8 @@ import { ShaderPass } from "three/examples/jsm/postprocessing/ShaderPass.js";
 import { RoomEnvironment } from "three/examples/jsm/environments/RoomEnvironment.js";
 import { FRUITS, pickFruit, makeFruit, makeBomb, glowTex, splatTex, badgeTex, POWER_COLOR, type Fruit, type Power } from "./fruits";
 import { buildBackdrop, CAM_Z } from "./scene";
+import { halfOf } from "./half";
+import { buildCoppa, COPPA_SPAN, type Coppa } from "./coppa";
 import { initAudio, sfx, setFuse, setIntensity, toggleMute, isMuted } from "./audio";
 import { board, esc, player, setNick, shownName, submit, type Board } from "./scores";
 
@@ -18,13 +20,19 @@ const params = new URLSearchParams(location.search);
 const BOT = params.has("bot");
 // ?prova: allenamento senza tempo e senza bombe, file di frutti da 3 a 10 e tutti i power-up a turno
 const PROVA = params.has("prova");
-const TIME = 90;
+// ?durata=N: partita da N secondi (riprese della macedonia)
+const TIME = Math.max(3, Number(params.get("durata")) || 90);
 const COVER = params.has("cover");
 // Debug per le riprese (nessun effetto senza parametri):
 // ?bot=combo: ogni onda è una fila lunga (?fila=N frutti, 10 di default, 3-12) che sale insieme; il bot aspetta l'apice
 // e la taglia tutta con un fendente solo. ?bomba=3,8: una bomba lanciata al secondo 3 e al secondo 8 di partita
 // (secondi di gioco dal via, il gelo non li rallenta). Col bot normale la bomba viene schivata, con &boom tagliata.
 const BOT_COMBO = params.get("bot") === "combo";
+// ?bot&nokiwi: il bot non tocca i kiwi; ?bot&banane: il bot taglia solo banane (le due sfide segrete)
+const BOT_NOKIWI = params.has("nokiwi");
+const BOT_BANANE = params.has("banane");
+// ?coppa=N: niente partita, subito la macedonia di una partita finita a N punti (riprese e screenshot)
+const COPPA_DEMO = Number(params.get("coppa")) || 0;
 const FILA = Math.max(3, Math.min(12, Math.round(Number(params.get("fila"))) || 10));
 const BOMBA_AT = (params.get("bomba") || "")
   .split(",")
@@ -186,7 +194,10 @@ function throwObj(isBomb: boolean, pos: THREE.Vector3, vel: THREE.Vector3, power
     t.fx = fx;
   }
   thrown.push(t);
-  if (state === "play") sfx.launch(pos.x / halfW);
+  if (state === "play") {
+    sfx.launch(pos.x / halfW);
+    if (fruit) kindSeen[fruit.id] = (kindSeen[fruit.id] || 0) + 1;
+  }
 }
 
 // i materiali del modello sono condivisi con la cache: non si liberano qui
@@ -201,7 +212,6 @@ function removeThrown(t: Thrown) {
 
 // ---------- taglio ----------
 const _q = new THREE.Quaternion();
-const Z = new THREE.Vector3(0, 0, 1);
 function cutFruit(t: Thrown, dir: THREE.Vector2) {
   const f = t.fruit!;
   removeThrown(t);
@@ -210,48 +220,7 @@ function cutFruit(t: Thrown, dir: THREE.Vector2) {
   _q.copy(t.obj.quaternion).invert();
   const nLocal = n.clone().applyQuaternion(_q);
   for (const side of [1, -1]) {
-    const obj = t.obj.clone(true);
-    const local = new THREE.Plane(nLocal.clone().multiplyScalar(side), 0);
-    const world = new THREE.Plane();
-    const planes = [world];
-    const mats: THREE.Material[] = [];
-    const bodies: THREE.Mesh[] = [];
-    obj.traverse((o) => {
-      const m = o as THREE.Mesh;
-      if (!m.isMesh) return;
-      m.material = (m.material as THREE.Material).clone();
-      m.material.clippingPlanes = planes;
-      mats.push(m.material);
-      if (m.userData.body) bodies.push(m);
-    });
-    for (const b of bodies) {
-      const inside = new THREE.MeshBasicMaterial({
-        color: new THREE.Color(f.inside).multiplyScalar(0.9),
-        side: THREE.BackSide,
-        clippingPlanes: planes,
-      });
-      mats.push(inside);
-      b.add(new THREE.Mesh(b.geometry, inside));
-    }
-    if (f.decal) {
-      const face = nLocal.clone().multiplyScalar(-side);
-      const dm = new THREE.MeshPhysicalMaterial({
-        map: f.decal,
-        color: 0xe6e6e6,
-        transparent: true,
-        roughness: 0.5,
-        clearcoat: 0.6,
-        clearcoatRoughness: 0.3,
-        polygonOffset: true,
-        polygonOffsetFactor: -2,
-      });
-      mats.push(dm);
-      const disc = new THREE.Mesh(new THREE.CircleGeometry(f.minR * f.decalR, 48), dm);
-      disc.quaternion.setFromUnitVectors(Z, face);
-      disc.rotateZ(rand(0, TAU));
-      disc.position.copy(face).multiplyScalar(0.003);
-      obj.add(disc);
-    }
+    const { obj, local, world, mats } = halfOf(t.obj, f, nLocal, side);
     scene.add(obj);
     const push = n.clone().multiplyScalar(side * rand(1.6, 2.6));
     const vel = t.vel.clone().multiplyScalar(0.55).add(push).add(new THREE.Vector3(0, 1.2, 0));
@@ -415,6 +384,11 @@ let filaStep = 0;
 let playT = 0;
 let bombaNext = 0;
 let lastBoard: Board | null = null;
+// tagli e lanci per frutto, per la macedonia e le sfide segrete
+let kindCut: Record<string, number> = {};
+let kindSeen: Record<string, number> = {};
+let coppa: Coppa | null = null;
+let building = false;
 
 function load(k: string) {
   try {
@@ -452,6 +426,8 @@ const ui = {
   finalBest: $("final-best"),
   rank: $("rank"),
   boardOver: $("board-over"),
+  coppaLabel: $("coppa-label"),
+  secret: $("secret"),
   nick: $("nick") as HTMLFormElement,
   nickInput: $("nick-input") as HTMLInputElement,
 };
@@ -516,6 +492,9 @@ function clearField() {
 
 function reset() {
   clearField();
+  clearCoppa();
+  kindCut = {};
+  kindSeen = {};
   score = 0;
   timeLeft = TIME;
   lastSec = TIME;
@@ -720,6 +699,7 @@ function canSlice() {
 
 canvas.addEventListener("pointerdown", (e) => {
   if (BOT) return;
+  if (building && coppa) coppa.finish();
   if (!canSlice()) return;
   initAudio();
   down = true;
@@ -785,6 +765,7 @@ function sliceSegment(a: Pt, b: Pt) {
     if (state !== "play") continue;
     score += powers.doppio > 0 ? 2 : 1;
     cutCount++;
+    kindCut[t.fruit.id] = (kindCut[t.fruit.id] || 0) + 1;
     const s = toScreen(t.obj.position);
     combo.n++;
     combo.t = 0.2;
@@ -912,6 +893,7 @@ function showTitle() {
   ui.pause.hidden = true;
   ui.hud.hidden = true;
   ui.nickInput.value = player().nick || "";
+  showSecrets();
   titleFruits();
   setIntensity(0);
   void board(5).then((b) => renderBoard($("board-title-list"), b));
@@ -931,11 +913,139 @@ function startGame() {
   if (dbg && dbg in powers) setTimeout(() => state === "play" && activate(dbg, new THREE.Vector3(0, 0, 0)), 2000);
 }
 
+// ---------- sfide segrete ----------
+type Secret = "kiwi" | "banane";
+const SECRETS: Record<Secret, string> = { kiwi: "MA LI VUOI QUEI KIWI?", banane: "I'M THE ONLY FLAVOR NOW" };
+function secretsFound(): Secret[] {
+  try {
+    const v = JSON.parse(load("sfide") || "[]");
+    return Array.isArray(v) ? v.filter((x): x is Secret => x in SECRETS) : [];
+  } catch {
+    return [];
+  }
+}
+// kiwi: arrivi alla fine del tempo senza tagliarne nemmeno uno (e ne sono passati almeno 4), con almeno 30 tagli;
+// banane: almeno 12 banane e nient'altro
+function checkSecrets(): Secret[] {
+  const got: Secret[] = [];
+  if (deathReason === "TEMPO!" && (kindSeen.kiwi || 0) >= 4 && !kindCut.kiwi && cutCount >= 30) got.push("kiwi");
+  if ((kindCut.banana || 0) >= 12 && cutCount === kindCut.banana) got.push("banane");
+  return got;
+}
+function showSecrets() {
+  const found = secretsFound();
+  const list = (Object.keys(SECRETS) as Secret[]).map((k) => (found.includes(k) ? SECRETS[k] : "???")).join(" · ");
+  $("secrets").textContent = `Sfide segrete ${found.length}/2: ${list}`;
+}
+
+// ---------- macedonia ----------
+const COPPA_Z = 1.5;
+const dim = new THREE.Mesh(
+  new THREE.PlaneGeometry(400, 400),
+  new THREE.MeshBasicMaterial({ color: 0x0c0604, transparent: true, opacity: 0, depthWrite: false }),
+);
+dim.position.z = -1.9;
+dim.visible = false;
+scene.add(dim);
+
+// mentre si riempie la coppa è grande al centro; finita, sale in alto (in verticale) o va a sinistra (in orizzontale)
+// e lascia posto al pannello
+function coppaPlace(side: boolean) {
+  const f = (CAM_Z - COPPA_Z) / CAM_Z;
+  const hh = halfH * f;
+  const hw = halfW * f;
+  const span = COPPA_SPAN.top - COPPA_SPAN.bottom;
+  const portrait = W / H < 1;
+  const top = side ? hh * (portrait ? 0.82 : 0.72) : hh * 0.7;
+  const bot = side ? (portrait ? hh * 0.2 : -hh * 0.86) : -hh * 0.8;
+  const wide = side && !portrait ? 0.4 : 0.85;
+  const sc = Math.min((top - bot) / span, (hw * wide) / COPPA_SPAN.halfWidth, 1.8);
+  const x = side && !portrait ? -hw * 0.42 : 0;
+  return { at: new THREE.Vector3(x, bot - COPPA_SPAN.bottom * sc, COPPA_Z), sc, labelAt: new THREE.Vector3(x, top + hh * 0.07, COPPA_Z) };
+}
+let coppaSide = 0; // 0 = al centro, 1 = di lato; in mezzo durante il passaggio
+function placeCoppa() {
+  if (!coppa) return;
+  const a = coppaPlace(false);
+  const b = coppaPlace(true);
+  const k = THREE.MathUtils.smoothstep(coppaSide, 0, 1);
+  coppa.group.position.lerpVectors(a.at, b.at, k);
+  coppa.group.scale.setScalar(THREE.MathUtils.lerp(a.sc, b.sc, k));
+  const l = toScreen(a.labelAt.clone().lerp(b.labelAt, k));
+  ui.coppaLabel.style.left = `${l.x}px`;
+  ui.coppaLabel.style.top = `${Math.max(l.y, 60)}px`;
+}
+
+let plopAt = 0;
+function startCoppa(won: Secret[]) {
+  clearCoppa();
+  const place = coppaPlace(false);
+  coppaSide = 0;
+  coppa = buildCoppa(scene, {
+    counts: kindCut,
+    score,
+    at: place.at,
+    scale: place.sc,
+    lonely: won.includes("kiwi") ? "kiwi" : undefined,
+    onLand: (p, f, big) => {
+      const sp = toScreen(p);
+      const pan = (sp.x / W) * 2 - 1;
+      if (big) {
+        sfx.combo(4);
+        for (let i = 0; i < 40; i++) {
+          const a = rand(0, TAU);
+          spark(p, new THREE.Vector3(Math.cos(a) * rand(2, 6), Math.sin(a) * rand(2, 6), rand(0, 2)), i % 2 ? 0xffd060 : f.juice, rand(0.3, 0.6), 3);
+        }
+        shake = Math.max(shake, 0.15);
+      } else {
+        if (clock - plopAt > 0.05) {
+          plopAt = clock;
+          sfx.plop(pan);
+        }
+        for (let i = 0; i < 5; i++) spark(p, new THREE.Vector3(rand(-2, 2), rand(1, 3), rand(0, 1)), f.juice, rand(0.2, 0.4), 2);
+      }
+      ui.coppaLabel.innerHTML = coppaText();
+    },
+  });
+  dim.visible = true;
+  building = true;
+  ui.over.classList.add("build");
+  placeCoppa();
+  ui.coppaLabel.innerHTML = coppaText();
+  ui.coppaLabel.hidden = false;
+}
+function coppaText() {
+  if (!coppa || !coppa.total) return "COPPA VUOTA…";
+  const top = FRUITS.filter((f) => kindCut[f.id])
+    .sort((a, b) => kindCut[b.id] - kindCut[a.id])
+    .slice(0, 3)
+    .map((f) => f.name.toUpperCase());
+  return `LA TUA MACEDONIA<small>${coppa.landed} PEZZI${coppa.done ? ` · IN CIMA: ${top.join(", ")}` : ""}</small>`;
+}
+function coppaBuilt() {
+  building = false;
+  // un attimo per guardarla, poi sale e arriva il pannello
+  setTimeout(() => {
+    if (state === "over" && coppa) ui.over.classList.remove("build");
+  }, 700);
+  if (BOT && state === "over") setTimeout(() => state === "over" && retry(true), 2500);
+}
+function clearCoppa() {
+  if (coppa) coppa.dispose();
+  coppa = null;
+  building = false;
+  dim.visible = false;
+  (dim.material as THREE.MeshBasicMaterial).opacity = 0;
+  ui.coppaLabel.hidden = true;
+  ui.over.classList.remove("build");
+}
+
 async function gameOver() {
   state = "over";
   overAt = performance.now();
   resolveCombo();
-  const isRecord = score > best;
+  const demo = COPPA_DEMO > 0;
+  const isRecord = !demo && score > best;
   if (isRecord) {
     best = score;
     store("best", best);
@@ -947,14 +1057,18 @@ async function gameOver() {
   ui.finalBest.classList.toggle("record", isRecord && score > 0);
   if (isRecord && score > 0) setTimeout(() => sfx.record(), 400);
   else sfx.over();
+  // sfide segrete: nuove o già trovate, si festeggiano sempre
+  const won = demo ? ((params.get("sfida") || "").split(",").filter((x) => x in SECRETS) as Secret[]) : checkSecrets();
+  if (!demo && won.length) store("sfide", JSON.stringify([...new Set([...secretsFound(), ...won])]));
+  if (BOT) document.body.dataset.esito = JSON.stringify({ won, kindCut, kindSeen, deathReason });
+  ui.secret.hidden = !won.length;
+  ui.secret.innerHTML = won.map((k) => `<small>SFIDA SEGRETA</small>${SECRETS[k]}`).join("<hr>");
   ui.rank.textContent = " ";
   ui.over.hidden = false;
+  startCoppa(won);
   hud();
   renderBoard(ui.boardOver, lastBoard);
-  if (BOT) {
-    setTimeout(() => state === "over" && retry(true), 2500);
-    return;
-  }
+  if (BOT || demo) return;
   if (score > 0) {
     const rank = await submit(score, maxCombo, cutCount);
     if (rank && state === "over") ui.rank.textContent = `Sei ${rank}° in classifica`;
@@ -993,6 +1107,7 @@ ui.mute.addEventListener("click", (e) => {
 setMuteIcon();
 
 $("retry").addEventListener("click", () => retry());
+
 $("menu").addEventListener("click", () => {
   if (performance.now() - overAt > 300) showTitle();
 });
@@ -1047,8 +1162,8 @@ function botThink(dt: number) {
   if (BOT_COMBO) return botCombo();
   bot.cool -= dt;
   if (bot.cool > 0) return;
-  const live = thrown.filter((t) => !t.done && (t.fruit || params.has("boom")) && t.obj.position.y > -halfH * 0.55 && t.obj.position.y < halfH - 0.3 && (t.vel.y < 5 || t.obj.position.y > halfH * 0.2));
-  const bombs = thrown.filter((t) => !t.done && !t.fruit);
+  const live = thrown.filter((t) => !t.done && (t.fruit || params.has("boom")) && !botAvoid(t) && t.obj.position.y > -halfH * 0.55 && t.obj.position.y < halfH - 0.3 && (t.vel.y < 5 || t.obj.position.y > halfH * 0.2));
+  const bombs = thrown.filter((t) => !t.done && (!t.fruit || botAvoid(t)));
   if (!live.length) return;
   live.sort((p, q) => p.obj.position.y - q.obj.position.y);
   const t = live[0];
@@ -1075,6 +1190,12 @@ function botThink(dt: number) {
     bot.stroke = { a, b, t: 0, dur: a.distanceTo(b) / 30 };
     return;
   }
+}
+
+// le sfide: con &nokiwi il bot schiva i kiwi, con &banane tutto tranne le banane (come fossero bombe)
+function botAvoid(t: Thrown) {
+  if (!t.fruit) return false;
+  return (BOT_NOKIWI && t.fruit.id === "kiwi") || (BOT_BANANE && t.fruit.id !== "banana");
 }
 
 // ?bot=combo: appena tutta la fila ha passato l'apice (ferma in alto), un fendente orizzontale da un capo all'altro
@@ -1332,6 +1453,19 @@ function frame(nowMs: number) {
     if (k >= 1) comboRing.visible = false;
   }
 
+  // macedonia
+  if (coppa) {
+    coppa.update(rawDt);
+    const m = dim.material as THREE.MeshBasicMaterial;
+    m.opacity = THREE.MathUtils.lerp(m.opacity, 0.62, 0.06);
+    if (building && coppa.done) {
+      coppaBuilt();
+      ui.coppaLabel.innerHTML = coppaText();
+    }
+    if (!building && !ui.over.classList.contains("build")) coppaSide = Math.min(1, coppaSide + rawDt * 2.2);
+    placeCoppa();
+  }
+
   // morte
   if (state === "dying") {
     dyingT += rawDt;
@@ -1401,7 +1535,21 @@ function drawTrail() {
 
 // ---------- avvio ----------
 hud();
-if (BOT) {
+if (COPPA_DEMO) {
+  // ?coppa=N (&sfida=kiwi,banane): la macedonia di una partita finta a N punti, tagli in proporzione ai lanci
+  ui.title.hidden = true;
+  reset();
+  score = COPPA_DEMO;
+  const sf = params.get("sfida") || "";
+  const pool = FRUITS.filter((f) => (sf.includes("banane") ? f.id === "banana" : !(sf.includes("kiwi") && f.id === "kiwi")));
+  const tot = pool.reduce((a, f) => a + f.weight, 0);
+  cutCount = Math.round(score * 0.6);
+  for (const f of pool) kindCut[f.id] = Math.max(1, Math.round((cutCount * f.weight * rand(0.6, 1.4)) / tot));
+  cutCount = Object.values(kindCut).reduce((a, b) => a + b, 0);
+  maxCombo = 8;
+  deathReason = "TEMPO!";
+  void gameOver();
+} else if (BOT) {
   ui.title.hidden = true;
   startGame();
 } else showTitle();

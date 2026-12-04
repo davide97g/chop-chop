@@ -129,6 +129,13 @@ export const sfx = {
     // tonfo morbido
     tone(sfxBus, "sine", 210 * p, 80, t, 0.14, 0.22, pan);
   },
+  /** un pezzo di frutta che cade nella coppa */
+  plop(pan = 0) {
+    const t = now();
+    const p = 0.8 + Math.random() * 0.4;
+    tone(sfxBus, "sine", 520 * p, 160 * p, t, 0.09, 0.12, pan);
+    noise(sfxBus, t, 0.08, 0.08, "lowpass", 1200, 400, 0.7, pan);
+  },
   launch(pan = 0) {
     const t = now();
     noise(sfxBus, t, 0.22, 0.07, "bandpass", 260, 900, 1.2, pan);
