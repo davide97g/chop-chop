@@ -1028,7 +1028,7 @@ function coppaBuilt() {
   setTimeout(() => {
     if (state === "over" && coppa) ui.over.classList.remove("build");
   }, 700);
-  if (BOT && state === "over") setTimeout(() => state === "over" && retry(true), 2500);
+  if (BOT && !COPPA_DEMO && state === "over") setTimeout(() => state === "over" && retry(true), 2500);
 }
 function clearCoppa() {
   if (coppa) coppa.dispose();
@@ -1068,7 +1068,13 @@ async function gameOver() {
   startCoppa(won);
   hud();
   renderBoard(ui.boardOver, lastBoard);
-  if (BOT || demo) return;
+  if (demo) {
+    // la demo non salva niente ma mostra la classifica vera
+    lastBoard = await board(5);
+    if (state === "over") renderBoard(ui.boardOver, lastBoard);
+    return;
+  }
+  if (BOT) return;
   if (score > 0) {
     const rank = await submit(score, maxCombo, cutCount);
     if (rank && state === "over") ui.rank.textContent = `Sei ${rank}° in classifica`;
