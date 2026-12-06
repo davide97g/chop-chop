@@ -25,6 +25,7 @@
         overflow: hidden;
         background: var(--bg);
         touch-action: none;
+        overscroll-behavior: none;
         -webkit-user-select: none;
         user-select: none;
         -webkit-touch-callout: none;
@@ -105,6 +106,15 @@
       .pop.gelo { color: #8fdcff; }
       .pop.abbondanza { color: #ffc23a; }
       .pop.doppio { color: #ff6a96; }
+      .pop.multi { color: #fff; text-align: center; width: max-content; max-width: 92vw; }
+      .pop.multi small { display: block; font-size: 0.4em; color: #fff; }
+      .pop.multi b { font-weight: inherit; }
+      .pop.multi b.gelo { color: #8fdcff; }
+      .pop.multi b.abbondanza { color: #ffc23a; }
+      .pop.multi b.doppio { color: #ff6a96; }
+      .pop.power:not(.multi) small { display: block; font-size: 0.42em; color: #fff; text-align: center; }
+      .pop.tris { font-size: clamp(44px, 10vmin, 84px); animation-duration: 1.8s; }
+      .pop.tris small { font-size: 0.36em; }
       @keyframes power {
         0% { opacity: 0; transform: translate(-50%, -50%) scale(2.2) rotate(-6deg); }
         18% { opacity: 1; transform: translate(-50%, -50%) scale(1) rotate(-3deg); }

@@ -136,7 +136,7 @@ type Thrown = {
   spin: THREE.Vector3;
   r: number;
   float?: { x: number; y: number; ph: number }; // frutti fermi nel titolo
-  power?: Power;
+  power?: Power[]; // uno, due o tre power-up insieme (combo)
   fx?: THREE.Group; // alone e distintivo del power-up (fuori dal modello, non ruotano)
   free?: boolean; // se cade non costa una vita (abbondanza, power-up)
   done?: boolean;
@@ -153,7 +153,7 @@ const thrown: Thrown[] = [];
 const halves: Half[] = [];
 const G = 15;
 
-type Shot = { t: number; bomb: boolean; power?: Power; x0: number; apex: number; xa: number };
+type Shot = { t: number; bomb: boolean; power?: Power[]; x0: number; apex: number; xa: number };
 
 // lancio dal basso: parte da x0, culmina all'altezza apex sopra xa (frazioni di schermo)
 function launchShot(w: Shot, speedMul: number) {
@@ -167,7 +167,7 @@ function launchShot(w: Shot, speedMul: number) {
   throwObj(w.bomb, new THREE.Vector3(x0, y0, rand(-0.4, 0.4)), new THREE.Vector3(vx, vy, 0), w.power, !!w.power);
 }
 
-function throwObj(isBomb: boolean, pos: THREE.Vector3, vel: THREE.Vector3, power?: Power, free = false) {
+function throwObj(isBomb: boolean, pos: THREE.Vector3, vel: THREE.Vector3, power?: Power[], free = false) {
   const fruit = isBomb ? null : pickFruit();
   const obj = fruit ? makeFruit(fruit) : makeBomb();
   const r = fruit ? fruit.r : 0.56;
@@ -176,19 +176,23 @@ function throwObj(isBomb: boolean, pos: THREE.Vector3, vel: THREE.Vector3, power
   const spin = new THREE.Vector3(rand(-3, 3), rand(-3, 3), rand(-4, 4)).multiplyScalar(isBomb ? 0.4 : 1);
   scene.add(obj);
   const t: Thrown = { fruit, obj, vel, spin, r, power, free };
-  if (power) {
+  if (power?.length) {
     const fx = new THREE.Group();
     const aura = new THREE.Sprite(
-      new THREE.SpriteMaterial({ map: glowTex(), color: POWER_COLOR[power], blending: THREE.AdditiveBlending, depthWrite: false }),
+      new THREE.SpriteMaterial({ map: glowTex(), color: POWER_COLOR[power[0]], blending: THREE.AdditiveBlending, depthWrite: false }),
     );
     aura.scale.setScalar(r * 3.4);
     aura.name = "aura";
     fx.add(aura);
-    const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex(power), depthWrite: false, depthTest: false }));
-    badge.scale.setScalar(0.62);
-    badge.position.set(r * 0.75, r * 0.75, 1);
-    badge.renderOrder = 5;
-    fx.add(badge);
+    // un distintivo per power-up: uno in alto a destra, in combo ad arco sopra il frutto
+    power.forEach((p, i) => {
+      const badge = new THREE.Sprite(new THREE.SpriteMaterial({ map: badgeTex(p), depthWrite: false, depthTest: false }));
+      const a = power.length === 1 ? Math.PI / 4 : Math.PI / 2 - ((i - (power.length - 1) / 2) * Math.PI) / 3.2;
+      badge.scale.setScalar(power.length === 1 ? 0.62 : 0.54);
+      badge.position.set(Math.cos(a) * r * 1.06, Math.sin(a) * r * 1.06, 1);
+      badge.renderOrder = 5;
+      fx.add(badge);
+    });
     fx.position.copy(pos);
     scene.add(fx);
     t.fx = fx;
@@ -373,7 +377,23 @@ let dyingT = 0;
 let deathReason = "";
 let waveQueue: Shot[] = [];
 const powers: Record<Power, number> = { gelo: 0, abbondanza: 0, doppio: 0 };
+// durata piena di ogni power-up attivo (cresce quando un combo lo allunga): serve alla barra
+const powerFull: Record<Power, number> = { gelo: 1, abbondanza: 1, doppio: 1 };
 const POWER_TIME: Record<Power, number> = { gelo: 6, abbondanza: 5, doppio: 9 };
+const POWER_LIST: Power[] = ["gelo", "abbondanza", "doppio"];
+// Combo: un frutto con due power-up (una volta su quattro) o con tutti e tre (circa una partita su cento).
+const DOUBLE_P = 0.25;
+const TRIPLE_P = 0.01;
+let powerN = 0; // power-up lanciati in questa partita
+let tripleAt = -1; // quale di loro è il tris (-1: niente tris in questa partita)
+// ?tripla: il primo power-up della partita è il tris (riprese)
+const FORCE_TRIPLE = params.has("tripla");
+function pickPowers(): Power[] {
+  const n = powerN++;
+  if (n === tripleAt) return [...POWER_LIST];
+  const ps = [...POWER_LIST].sort(() => Math.random() - 0.5);
+  return ps.slice(0, Math.random() < DOUBLE_P ? 2 : 1);
+}
 const POWER_NAME: Record<Power, string> = { gelo: "GELO!", abbondanza: "ABBONDANZA!", doppio: "PUNTI DOPPI!" };
 let powerCool = 6;
 let rainT = 0;
@@ -463,7 +483,7 @@ function powerHud() {
       delete pills[p];
       continue;
     }
-    (el.querySelector("span") as HTMLElement).style.width = `${(powers[p] / POWER_TIME[p]) * 100}%`;
+    (el.querySelector("span") as HTMLElement).style.width = `${(powers[p] / powerFull[p]) * 100}%`;
   }
 }
 
@@ -474,7 +494,8 @@ function pop(html: string, cls: string, x: number, y: number) {
   d.style.left = `${THREE.MathUtils.clamp(x, 70, W - 70)}px`;
   d.style.top = `${THREE.MathUtils.clamp(y, 60, H - 40)}px`;
   ui.pops.append(d);
-  setTimeout(() => d.remove(), 950);
+  d.addEventListener("animationend", () => d.remove());
+  setTimeout(() => d.remove(), 2500);
 }
 
 function clearField() {
@@ -509,7 +530,10 @@ function reset() {
   waveQueue = [];
   waveWait = 0.8;
   powers.gelo = powers.abbondanza = powers.doppio = 0;
-  powerCool = 6;
+  powerCool = FORCE_TRIPLE ? 3 : 6;
+  powerN = 0;
+  // il tris, se tocca a questa partita, è uno dei primi tre power-up (così arriva sempre prima della fine)
+  tripleAt = FORCE_TRIPLE ? 0 : Math.random() < TRIPLE_P ? Math.floor(Math.random() * 3) : -1;
   sinceWave = 0;
   filaStep = 0;
   playT = 0;
@@ -609,12 +633,11 @@ function spawnWave() {
       bombs++;
     }
   }
-  // un power-up ogni tanto
-  if (s >= 6 && powerCool <= 0 && !activePower() && Math.random() < 0.35) {
+  // un power-up ogni tanto, anche mentre un altro è attivo (si sommano)
+  if (s >= (FORCE_TRIPLE ? 3 : 6) && powerCool <= 0 && (FORCE_TRIPLE || Math.random() < 0.35)) {
     const w = shots.find((x) => !x.bomb);
     if (w) {
-      const ps: Power[] = ["gelo", "abbondanza", "doppio"];
-      w.power = ps[Math.floor(Math.random() * ps.length)];
+      w.power = pickPowers();
       powerCool = rand(9, 15);
     }
   }
@@ -622,7 +645,16 @@ function spawnWave() {
   sinceWave = 0;
 }
 
-// allenamento: file sempre più lunghe (3 → 10), un power-up ogni tre onde
+// allenamento: file sempre più lunghe (3 → 10), un power-up ogni tre onde (singoli, poi le coppie, poi il tris)
+const PROVA_POWERS: Power[][] = [
+  ["gelo"],
+  ["abbondanza"],
+  ["doppio"],
+  ["gelo", "abbondanza"],
+  ["abbondanza", "doppio"],
+  ["gelo", "doppio"],
+  ["gelo", "abbondanza", "doppio"],
+];
 function spawnProva() {
   const n = 3 + (provaStep % 8);
   const shots: Shot[] = [];
@@ -636,10 +668,7 @@ function spawnProva() {
         : { t: rand(0, 0.04), bomb: false, x0: c, apex: 0.45, xa: THREE.MathUtils.lerp(-0.7, 0.7, u) },
     );
   }
-  if (provaStep % 3 === 2 && !activePower()) {
-    const ps: Power[] = ["gelo", "abbondanza", "doppio"];
-    shots[Math.floor(n / 2)].power = ps[Math.floor(provaStep / 3) % 3];
-  }
+  if (provaStep % 3 === 2) shots[Math.floor(n / 2)].power = PROVA_POWERS[Math.floor(provaStep / 3) % PROVA_POWERS.length];
   provaStep++;
   waveQueue.push(...shots);
   sinceWave = 0;
@@ -658,10 +687,6 @@ function spawnFila() {
   sinceWave = 0;
 }
 
-function activePower() {
-  return powers.gelo > 0 || powers.abbondanza > 0 || powers.doppio > 0;
-}
-
 // abbondanza: frutta a pioggia dai lati
 function rainFruit() {
   rainSide = -rainSide;
@@ -671,17 +696,37 @@ function rainFruit() {
   throwObj(false, new THREE.Vector3(x, y, rand(-0.3, 0.3)), vel, undefined, true);
 }
 
-function activate(p: Power, at: THREE.Vector3) {
-  powers[p] = POWER_TIME[p];
-  sfx.power(p);
-  pop(POWER_NAME[p], `power ${p}`, W / 2, H * 0.32);
-  for (let i = 0; i < 70; i++) {
-    const a = rand(0, TAU);
-    const sp = rand(3, 11);
-    spark(at, new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp, rand(-1, 2)), POWER_COLOR[p], rand(0.4, 0.9), 2);
+// Prendi uno o più power-up insieme. Non si escludono: quelli già attivi che finirebbero prima vengono allungati
+// fino alla fine del nuovo (e così via a ogni power-up preso). Quelli di un combo finiscono insieme.
+function activate(ps: Power[], at: THREE.Vector3) {
+  const end = Math.max(...ps.map((p) => Math.max(POWER_TIME[p], powers[p])));
+  for (const p of ps) {
+    if (p === "abbondanza" && powers.abbondanza <= 0) rainT = 0;
+    powers[p] = end;
+    powerFull[p] = end;
   }
-  if (p === "abbondanza") rainT = 0;
-  shake = Math.max(shake, 0.25);
+  for (const q of POWER_LIST) {
+    if (powers[q] > 0 && powers[q] < end) {
+      powerFull[q] += end - powers[q];
+      powers[q] = end;
+    }
+  }
+  ps.forEach((p, i) => setTimeout(() => sfx.power(p), i * 170));
+  if (ps.length === 3) setTimeout(() => sfx.record(), 520);
+  const on = POWER_LIST.filter((q) => powers[q] > 0).length;
+  const SHORT: Record<Power, string> = { gelo: "GELO", abbondanza: "ABBONDANZA", doppio: "×2" };
+  const names = ps.map((p) => `<b class="${p}">${SHORT[p]}</b>`);
+  if (ps.length === 1) pop(on > 1 ? `${POWER_NAME[ps[0]]}<small>COMBO ×${on}</small>` : POWER_NAME[ps[0]], `power ${ps[0]}`, W / 2, H * 0.32);
+  else pop(`${ps.length === 3 ? "TRIS DI POTERI!" : "COMBO!"}<small>${names.join(" + ")}</small>`, `power multi${ps.length === 3 ? " tris" : ""}`, W / 2, H * 0.32);
+  for (const p of ps) {
+    for (let i = 0; i < 70; i++) {
+      const a = rand(0, TAU);
+      const sp = rand(3, 11);
+      spark(at, new THREE.Vector3(Math.cos(a) * sp, Math.sin(a) * sp, rand(-1, 2)), POWER_COLOR[p], rand(0.4, 0.9), 2);
+    }
+  }
+  shake = Math.max(shake, 0.25 * (1 + (ps.length - 1) * 0.5));
+  if (ps.length === 3) slowmo = Math.max(slowmo, 0.5);
 }
 
 const speedMul = () => 1 + Math.min(0.22, score / 450);
@@ -726,6 +771,34 @@ canvas.addEventListener("pointerup", endStroke);
 canvas.addEventListener("pointercancel", endStroke);
 canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 
+// iPhone: in Safari lo swipe dal bordo sinistro (o destro) torna alla pagina prima e la partita si perde.
+// 1) Un tocco che parte vicino al bordo viene annullato (touchstart non passivo): il gesto di sistema non parte.
+//    I pointer event del taglio arrivano lo stesso. Bottoni e campi restano toccabili.
+// 2) Paracadute sui touch: in partita c'è una voce di cronologia in più su questa stessa pagina; se il gesto passa
+//    comunque, si torna lì (stessa pagina, niente ricarica) e la voce viene rimessa finché si gioca.
+const EDGE = 34;
+document.addEventListener(
+  "touchstart",
+  (e) => {
+    const x = e.touches[0]?.clientX ?? EDGE;
+    if (x > EDGE && x < innerWidth - EDGE) return;
+    if ((e.target as Element | null)?.closest?.("button, a, input, textarea, select, label")) return;
+    e.preventDefault();
+  },
+  { passive: false },
+);
+const TOUCH = matchMedia("(pointer: coarse)").matches;
+let backGuard = false;
+function guardBack() {
+  if (!TOUCH || backGuard) return;
+  history.pushState({ chop: 1 }, "");
+  backGuard = true;
+}
+addEventListener("popstate", () => {
+  backGuard = false;
+  if (state === "play" || state === "pause" || state === "dying") guardBack();
+});
+
 const _a = new THREE.Vector2();
 const _b = new THREE.Vector2();
 const _c = new THREE.Vector2();
@@ -754,7 +827,7 @@ function sliceSegment(a: Pt, b: Pt) {
       continue;
     }
     const pan = t.obj.position.x / halfW;
-    if (t.power && state === "play") activate(t.power, t.obj.position);
+    if (t.power?.length && state === "play") activate(t.power, t.obj.position);
     cutFruit(t, dir);
     sfx.slice(pan * 0.7);
     if (t.float) {
@@ -907,10 +980,11 @@ function startGame() {
   ui.over.hidden = true;
   ui.hud.hidden = false;
   state = "play";
+  guardBack();
   sfx.start();
-  // debug: ?power=gelo|abbondanza|doppio parte con un power-up dopo 2 s
-  const dbg = params.get("power") as Power | null;
-  if (dbg && dbg in powers) setTimeout(() => state === "play" && activate(dbg, new THREE.Vector3(0, 0, 0)), 2000);
+  // debug: ?power=gelo|abbondanza|doppio parte con un power-up dopo 2 s (anche più di uno: ?power=gelo,doppio)
+  const dbg = (params.get("power") || "").split(",").filter((p): p is Power => p in powers);
+  if (dbg.length) setTimeout(() => state === "play" && activate(dbg, new THREE.Vector3(0, 0, 0)), 2000);
 }
 
 // ---------- sfide segrete ----------
@@ -1223,7 +1297,8 @@ let last = performance.now();
 let clock = 0;
 function frame(nowMs: number) {
   requestAnimationFrame(frame);
-  const rawDt = Math.min(0.05, (nowMs - last) / 1000);
+  // il primo timestamp di rAF può essere prima di performance.now() al caricamento: mai un passo negativo
+  const rawDt = Math.max(0, Math.min(0.05, (nowMs - last) / 1000));
   last = nowMs;
   clock += rawDt;
   if (state === "pause") {
@@ -1337,11 +1412,14 @@ function frame(nowMs: number) {
     if (t.fx) {
       t.fx.position.copy(o.position);
       const aura = t.fx.getObjectByName("aura") as THREE.Sprite;
-      aura.scale.setScalar(t.r * (3.2 + Math.sin(clock * 9) * 0.35));
-      if (Math.random() < 0.7) {
+      aura.scale.setScalar(t.r * (3.2 + Math.sin(clock * 9) * 0.35) * (t.power!.length > 1 ? 1.15 : 1));
+      // combo: l'alone passa da un colore all'altro
+      if (t.power!.length > 1) (aura.material as THREE.SpriteMaterial).color.setHex(POWER_COLOR[t.power![Math.floor(clock * 4) % t.power!.length]]);
+      if (Math.random() < 0.7 * t.power!.length) {
         const a = rand(0, TAU);
         const q = o.position.clone().add(new THREE.Vector3(Math.cos(a) * t.r, Math.sin(a) * t.r, 0.5));
-        spark(q, new THREE.Vector3(Math.cos(a) * 1.2, Math.sin(a) * 1.2 + 0.5, 0), POWER_COLOR[t.power!], rand(0.3, 0.6), 1);
+        const col = POWER_COLOR[t.power![Math.floor(Math.random() * t.power!.length)]];
+        spark(q, new THREE.Vector3(Math.cos(a) * 1.2, Math.sin(a) * 1.2 + 0.5, 0), col, rand(0.3, 0.6), 1);
       }
     }
     if (!t.fruit) {
